@@ -17,38 +17,38 @@ export default function NewDevelopmentsPage({ onSelectProperty }: { onSelectProp
           <img src="https://images.unsplash.com/photo-1679364297777-1db77b6199be?w=1600&h=600&fit=crop&auto=format" alt="New developments" className="w-full h-full object-cover opacity-20" />
           <div className="absolute inset-0 bg-gradient-to-r from-navy via-navy/90 to-navy/60" />
         </div>
-        <div className="relative max-w-7xl mx-auto px-4 py-20">
-          <span className="inline-block bg-emerald/20 text-emerald text-xs font-bold uppercase tracking-widest px-3 py-1.5 rounded-full border border-emerald/30 mb-4">New Developments</span>
-          <h1 className="text-4xl md:text-5xl font-bold text-white mb-4 leading-tight" style={{ fontFamily: "var(--font-display)" }}>
+        <div className="relative w-full px-4 sm:px-6 lg:px-10 xl:px-12 py-16 sm:py-20">
+          <span className="inline-block bg-emerald/20 text-emerald text-xs font-bold uppercase tracking-widest px-3.5 py-1.5 rounded-full border border-emerald/30 mb-4">New Developments</span>
+          <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-white mb-4 leading-tight" style={{ fontFamily: "var(--font-display)" }}>
             Pre-Selling &<br /><em>New Projects</em>
           </h1>
-          <p className="text-white/60 max-w-xl text-base">Lock in at pre-selling prices before public launch. Exclusive early-bird payment terms available on select projects.</p>
+          <p className="text-white/70 max-w-xl text-sm sm:text-base">Lock in at pre-selling prices before public launch. Exclusive early-bird payment terms available on select projects.</p>
         </div>
       </section>
 
       <div className="bg-white border-b border-slate-100">
-        <div className="max-w-7xl mx-auto px-4 py-5 grid grid-cols-3 divide-x divide-slate-100">
+        <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12 py-5 grid grid-cols-3 divide-x divide-slate-100">
           {[ ["3", "Active Projects"], ["₱5.4M", "Starting Price"], ["2026–2028", "Completion Range"] ].map(([val, label]) => (
-            <div key={label} className="text-center px-6">
-              <p className="text-2xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>{val}</p>
-              <p className="text-xs text-slate-500 mt-0.5">{label}</p>
+            <div key={label} className="text-center px-2 sm:px-6">
+              <p className="text-lg sm:text-2xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>{val}</p>
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">{label}</p>
             </div>
           ))}
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4 pt-10">
+      <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12 pt-10">
         <div className="flex flex-wrap gap-2 mb-8">
           {phases.map(({ label, color }) => (
-            <span key={label} className={`text-xs font-semibold px-3 py-1.5 rounded-full border ${color}`}>{label}</span>
+            <span key={label} className={`text-xs font-semibold px-3.5 py-1.5 rounded-full border ${color}`}>{label}</span>
           ))}
         </div>
 
-        <h2 className="text-2xl font-bold text-navy mb-6" style={{ fontFamily: "var(--font-display)" }}>Available New Projects</h2>
+        <h2 className="text-2xl sm:text-3xl font-bold text-navy mb-6" style={{ fontFamily: "var(--font-display)" }}>Available New Projects</h2>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 pb-16">
+        <div className="grid grid-cols-1 sm:grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-5 sm:gap-6 pb-16">
           {devs.map((p) => (
-            <div key={p.id} onClick={() => onSelectProperty(p)} className="group bg-white rounded-2xl overflow-hidden shadow-sm border border-slate-100 hover:shadow-lg hover:-translate-y-0.5 transition-all duration-200 cursor-pointer">
+            <div key={p.id} onClick={() => onSelectProperty(p)} className="group bg-white rounded-3xl overflow-hidden border border-slate-200/70 shadow-[0_4px_20px_-6px_rgba(61,43,31,0.08)] hover:shadow-[0_20px_40px_-14px_rgba(61,43,31,0.18)] hover:-translate-y-1 transition-all duration-300 cursor-pointer flex flex-col">
               <div className="relative bg-slate-200 aspect-video">
                 <img src={p.images[0]} alt={p.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" />
                 <div className="absolute inset-0 bg-gradient-to-t from-navy/60 to-transparent" />
@@ -78,12 +78,12 @@ export default function NewDevelopmentsPage({ onSelectProperty }: { onSelectProp
           ))}
         </div>
 
-        <div className="bg-navy rounded-3xl p-8 md:p-12 text-center mb-16">
-          <h2 className="text-2xl font-bold text-white mb-2" style={{ fontFamily: "var(--font-display)" }}>Be the First to Know</h2>
-          <p className="text-white/60 text-sm mb-6">Get early access to new project launches before they go public. No spam — just deals.</p>
-          <div className="flex flex-col sm:flex-row gap-3 max-w-sm mx-auto">
-            <input type="email" placeholder="your@email.com" className="flex-1 px-4 py-3 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald" />
-            <button className="px-6 py-3 bg-emerald text-navy text-sm font-bold rounded-xl hover:bg-emerald-600 transition-colors">Notify Me</button>
+        <div className="bg-gradient-to-r from-[#B98B48] via-[#C69A58] to-[#A67B3D] rounded-3xl p-7 sm:p-10 md:p-12 text-center mb-16 shadow-lg">
+          <h2 className="text-2xl sm:text-3xl font-bold text-white mb-2" style={{ fontFamily: "var(--font-display)" }}>Be the First to Know</h2>
+          <p className="text-white/85 text-sm mb-6 max-w-md mx-auto">Get early access to new project launches before they go public. No spam — just deals.</p>
+          <div className="flex flex-col sm:flex-row gap-3 max-w-md mx-auto">
+            <input type="email" placeholder="your@email.com" className="flex-1 px-4 py-3 rounded-2xl bg-white text-navy text-sm focus:outline-none focus:ring-2 focus:ring-white/60" />
+            <button className="px-6 py-3 bg-white text-navy text-sm font-bold rounded-2xl hover:bg-slate-50 transition-colors shadow-xs">Notify Me</button>
           </div>
         </div>
       </div>

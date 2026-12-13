@@ -2,9 +2,11 @@ import React, { useState, useCallback, useEffect, useRef } from "react";
 import {
   formatPrice, formatPriceFull,
   AGENTS,
+  PROPERTIES,
   type Property,
 } from "./data";
 import { supabase } from "./lib/supabase";
+import { apiRequest } from "./lib/api";
 import {
   BuyPage,
   PropertyDetailPage,
@@ -12,14 +14,33 @@ import {
   AgentsPage,
   AboutPage,
 } from "./escapes/index";
+import AgentPortalPage from "./escapes/AgentPortalPage";
+import ScheduleViewingModal from "./escapes/ScheduleViewingModal";
 import { Ic, Logo, StatusBadge } from "./escapes/common";
 
 // ─── Page type ────────────────────────────────────────────────────────────────
-type Page = "buy" | "new-developments" | "agents" | "about" | "pdp" | "my-reservations";
-type UserProfile = { id: string; name: string; email: string; phone: string; address: string };
+type Page = "buy" | "new-developments" | "agents" | "about" | "pdp" | "my-reservations" | "agent-desk";
+type UserProfile = { id: string; name: string; email: string; phone: string; address: string; avatarUrl?: string };
+type ViewingRequestRecord = {
+  id: string;
+  propertyId: string;
+  property?: Property;
+  agentId: string;
+  viewingDate: string;
+  timeSlot: string;
+  viewingType: "site_visit" | "online_meeting";
+  visitorName: string;
+  visitorPhone: string;
+  status: string;
+  suggestedDate?: string | null;
+  suggestedTimeSlot?: string | null;
+  agentNote?: string | null;
+  createdAt?: string;
+};
 
 const AUTH_CURRENT_USER_KEY = "aey-prime-current-user";
 const RESERVATIONS_KEY_PREFIX = "aey-prime-reservations-";
+const PENDING_OAUTH_PROPERTY_KEY = "aey-prime-oauth-property-id";
 
 const normalizeEmail = (email?: string | null) => (email ?? "").trim().toLowerCase();
 
@@ -27,96 +48,67 @@ const getAuthErrorMessage = (error?: { message?: string } | null) => {
   if (error?.message === "Failed to fetch") {
     return "Cannot reach Supabase. Check VITE_SUPABASE_URL and your internet connection.";
   }
+  if (error?.message?.toLowerCase().includes("provider is not enabled")) {
+    return "Google sign-in is not enabled yet in Supabase. Enable Google under Authentication → Providers in your Supabase Dashboard.";
+  }
   return error?.message || "Authentication failed. Please try again.";
 };
 
-const getAuthUserProfile = (user?: { id?: string; email?: string | null; user_metadata?: { full_name?: string | null; name?: string | null; phone?: string | null; address?: string | null } } | null) => {
-  if (!user?.id || !user.email) return null;
-  const email = normalizeEmail(user.email);
+const signInWithGoogle = async (propertyId?: string) => {
+  if (typeof window !== "undefined") {
+    if (propertyId) {
+      window.sessionStorage.setItem(PENDING_OAUTH_PROPERTY_KEY, propertyId);
+    } else {
+      window.sessionStorage.removeItem(PENDING_OAUTH_PROPERTY_KEY);
+    }
+  }
+
+  const redirectTo = typeof window !== "undefined"
+    ? `${window.location.origin}${window.location.pathname}`
+    : undefined;
+
+  return supabase.auth.signInWithOAuth({
+    provider: "google",
+    options: {
+      redirectTo,
+      queryParams: {
+        prompt: "select_account",
+      },
+    },
+  });
+};
+
+const getAuthUserProfile = (user?: { id?: string; email?: string | null; user_metadata?: { email?: string | null; full_name?: string | null; name?: string | null; phone?: string | null; address?: string | null; avatar_url?: string | null; picture?: string | null } } | null) => {
+  const rawEmail = user?.email || user?.user_metadata?.email;
+  if (!user?.id || !rawEmail) return null;
+  const email = normalizeEmail(rawEmail);
   const name = user.user_metadata?.full_name || user.user_metadata?.name || email.split("@")[0];
   const phone = user.user_metadata?.phone?.trim() || "";
   const address = user.user_metadata?.address?.trim() || "";
-  return { id: user.id, name, email, phone, address };
+  const avatarUrl = user.user_metadata?.avatar_url || user.user_metadata?.picture || undefined;
+  return { id: user.id, name, email, phone, address, avatarUrl };
 };
 
 const syncCustomer = async (user: UserProfile) => {
   if (!user.id) return;
 
   try {
-    const customerDetails = {
+    const profileDetails = {
+      id: user.id,
       full_name: user.name,
       email: user.email,
-      phone_number: user.phone,
+      mobile: user.phone,
       address: user.address,
+      avatar_url: user.avatarUrl || null,
+      updated_at: new Date().toISOString(),
     };
-    const { data: existingCustomer, error: lookupError } = await supabase
-      .from("customer")
-      .select("customer_id")
-      .eq("email", user.email)
-      .maybeSingle();
-
-    if (lookupError) throw lookupError;
-
-    const { error } = existingCustomer
-      ? await supabase.from("customer").update(customerDetails).eq("customer_id", existingCustomer.customer_id)
-      : await supabase.from("customer").insert(customerDetails);
+    const { error } = await supabase
+      .from("profiles")
+      .upsert(profileDetails, { onConflict: "id" });
 
     if (error) throw error;
-  } catch {
-    console.error("Unable to save customer details to the CUSTOMER table. Check its RLS policies and column names.");
-  }
-};
-
-const syncAgents = async () => {
-  for (const agent of AGENTS) {
-    try {
-      const { data: existingCustomer, error: customerLookupError } = await supabase
-        .from("customer")
-        .select("customer_id")
-        .eq("email", agent.email)
-        .maybeSingle();
-
-      if (customerLookupError) throw customerLookupError;
-
-      let customerId = existingCustomer?.customer_id;
-      if (!customerId) {
-        const { data: newCustomer, error: customerInsertError } = await supabase
-          .from("customer")
-          .insert({
-            full_name: agent.name,
-            email: agent.email,
-            phone_number: agent.phone,
-            address: "",
-          })
-          .select("customer_id")
-          .single();
-
-        if (customerInsertError) throw customerInsertError;
-        customerId = newCustomer.customer_id;
-      }
-
-      const agentDetails = {
-        customer_id: customerId,
-        contact_number: agent.phone,
-        email: agent.email,
-        position: agent.title,
-      };
-      const { data: existingAgent, error: agentLookupError } = await supabase
-        .from("AGENTS")
-        .select("agent_id")
-        .eq("customer_id", customerId)
-        .maybeSingle();
-
-      if (agentLookupError) throw agentLookupError;
-
-      const { error: agentWriteError } = existingAgent
-        ? await supabase.from("AGENTS").update(agentDetails).eq("agent_id", existingAgent.agent_id)
-        : await supabase.from("AGENTS").insert(agentDetails);
-
-      if (agentWriteError) throw agentWriteError;
-    } catch (error) {
-      console.error(`Unable to save agent ${agent.email}:`, error instanceof Error ? error.message : error);
-    }
+  } catch (err) {
+    console.error("Unable to sync user profile to profiles table:", err instanceof Error ? err.message : err);
   }
 };
 
@@ -131,6 +123,7 @@ const getStoredCurrentUser = (): UserProfile | null => {
       email: user.email,
       phone: user.phone || "",
       address: user.address || "",
+      avatarUrl: user.avatarUrl,
     } : null;
   } catch {
     return null;
@@ -171,6 +164,30 @@ const saveStoredReservations = (reservations: ReservationRecord[], email?: strin
 };
 
 // ─── Auth Modal ───────────────────────────────────────────────────────────────
+function GoogleAuthButton({
+  loading,
+  disabled,
+  onClick,
+}: {
+  loading: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled || loading}
+      className={`w-full flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl border border-slate-200 bg-white text-navy text-sm font-semibold transition-all ${
+        disabled || loading ? "opacity-60 cursor-not-allowed" : "hover:bg-slate-50 hover:border-slate-300"
+      }`}
+    >
+      <Ic.Google />
+      <span>{loading ? "Redirecting to Google…" : "Continue with Google"}</span>
+    </button>
+  );
+}
+
 type AuthMode = "login" | "signup";
 interface AuthModalProps {
   property: Property;
@@ -185,7 +202,18 @@ function AuthModal({ property, actionLabel, onClose, onSuccess }: AuthModalProps
   const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [form, setForm] = useState({ name: "", email: "", phone: "", address: "", password: "", confirmPassword: "" });
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState("");
+
+  const handleGoogleSignIn = async () => {
+    setError("");
+    setGoogleLoading(true);
+    const { error: oauthError } = await signInWithGoogle(property.id);
+    if (oauthError) {
+      setGoogleLoading(false);
+      setError(getAuthErrorMessage(oauthError));
+    }
+  };
 
   const heading = mode === "login"
     ? `Sign in to ${actionLabel}`
@@ -272,7 +300,7 @@ function AuthModal({ property, actionLabel, onClose, onSuccess }: AuthModalProps
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="absolute inset-0 bg-navy/50 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[95vh]">
+      <div className="relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden max-h-[92dvh]">
 
         {/* Property context bar */}
         <div className="flex items-center gap-3 px-5 py-3 bg-slate-50 border-b border-slate-100">
@@ -299,7 +327,21 @@ function AuthModal({ property, actionLabel, onClose, onSuccess }: AuthModalProps
             <p className="text-xs text-slate-500 mt-1.5">Your account keeps your reservation hold and docs secure.</p>
           </div>
 
-          <div className="mb-5 text-center text-xs text-slate-500">
+          <div className="mb-4">
+            <GoogleAuthButton
+              loading={googleLoading}
+              disabled={loading}
+              onClick={handleGoogleSignIn}
+            />
+          </div>
+
+          <div className="relative flex items-center justify-center my-4">
+            <div className="border-t border-slate-200 w-full" />
+            <span className="bg-white px-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider flex-shrink-0">or</span>
+            <div className="border-t border-slate-200 w-full" />
+          </div>
+
+          <div className="mb-4 text-center text-xs text-slate-500">
             {mode === "login" ? "Use your email and password to continue." : "Create your account using your email, phone number, and address."}
           </div>
 
@@ -382,8 +424,8 @@ function AuthModal({ property, actionLabel, onClose, onSuccess }: AuthModalProps
 
             <button
               type="submit"
-              disabled={loading}
-              className={`w-full py-3.5 rounded-xl text-navy text-sm font-bold transition-all mt-2 ${loading ? "bg-emerald/60 cursor-not-allowed" : "bg-emerald hover:bg-emerald-600"}`}
+              disabled={loading || googleLoading}
+              className={`w-full py-3.5 rounded-xl text-navy text-sm font-bold transition-all mt-2 ${loading || googleLoading ? "bg-emerald/60 cursor-not-allowed" : "bg-emerald hover:bg-emerald-600"}`}
             >
               {loading ? "Verifying…" : mode === "login" ? "Sign In & Continue" : "Create Account & Continue"}
             </button>
@@ -413,16 +455,18 @@ function AuthModal({ property, actionLabel, onClose, onSuccess }: AuthModalProps
 type ReservationRecord = {
   id: string;
   property: Property;
-  plan: "reservation" | "downpayment";
+  plan: "reservation" | "downpayment" | "cash";
   mop: string;
   buyerName: string;
   buyerEmail: string;
   buyerPhone: string;
   dateCreated: string;
-  status: "Active" | "Pending Payment" | "For Review" | "Completed";
+  status: "Active" | "Pending Payment" | "For Review" | "Completed" | "Expired" | "Cancelled";
   amtPaid: number;
   loanYears?: number;
   downPct?: number;
+  deadline?: string;
+  rejectionReason?: string;
 };
 
 const MOP_LABELS: Record<string, string> = {
@@ -1026,7 +1070,7 @@ function InquireModal({ property, onClose }: { property: Property; onClose: () =
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="absolute inset-0 bg-navy/40 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92vh] flex flex-col">
+      <div className="relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100">
           <h3 className="text-lg font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Inquire About This Property</h3>
           <button onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors"><Ic.X /></button>
@@ -1289,7 +1333,7 @@ function LookingModal({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="absolute inset-0 bg-navy/40 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92vh] flex flex-col">
+      <div className="relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100">
           <div>
             <h3 className="text-lg font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Looking for a Property?</h3>
@@ -1377,7 +1421,18 @@ function NavLoginModal({ onClose, onSuccess }: { onClose: () => void; onSuccess:
   const [phone, setPhone] = useState("");
   const [address, setAddress] = useState("");
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState("");
+
+  const handleGoogleSignIn = async () => {
+    setError("");
+    setGoogleLoading(true);
+    const { error: oauthError } = await signInWithGoogle();
+    if (oauthError) {
+      setGoogleLoading(false);
+      setError(getAuthErrorMessage(oauthError));
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1462,8 +1517,8 @@ function NavLoginModal({ onClose, onSuccess }: { onClose: () => void; onSuccess:
   return (
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="absolute inset-0 bg-navy/40 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl">
-        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100">
+      <div className="relative w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100 flex-shrink-0">
           <div>
             <h3 className="text-lg font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>
               {mode === "login" ? "Welcome back" : "Create an account"}
@@ -1472,7 +1527,19 @@ function NavLoginModal({ onClose, onSuccess }: { onClose: () => void; onSuccess:
           </div>
           <button onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors"><Ic.X /></button>
         </div>
-        <div className="px-6 py-5">
+        <div className="px-6 py-5 flex-1 overflow-y-auto">
+          <div className="mb-4">
+            <GoogleAuthButton
+              loading={googleLoading}
+              disabled={loading}
+              onClick={handleGoogleSignIn}
+            />
+          </div>
+          <div className="relative flex items-center justify-center my-4">
+            <div className="border-t border-slate-200 w-full" />
+            <span className="bg-white px-3 text-[11px] font-medium text-slate-400 uppercase tracking-wider flex-shrink-0">or</span>
+            <div className="border-t border-slate-200 w-full" />
+          </div>
           <div className="mb-4 text-center text-xs text-slate-500">
             {mode === "login" ? "Use your email and password to continue." : "Create your account using your email, phone number, and address."}
           </div>
@@ -1530,8 +1597,8 @@ function NavLoginModal({ onClose, onSuccess }: { onClose: () => void; onSuccess:
               </div>
             )}
             {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
-            <button type="submit" disabled={loading}
-              className={`w-full py-3.5 rounded-xl text-sm font-bold transition-colors ${loading ? "bg-emerald/60 text-navy cursor-not-allowed" : "bg-emerald text-navy hover:bg-emerald-600"}`}>
+            <button type="submit" disabled={loading || googleLoading}
+              className={`w-full py-3.5 rounded-xl text-sm font-bold transition-colors ${loading || googleLoading ? "bg-emerald/60 text-navy cursor-not-allowed" : "bg-emerald text-navy hover:bg-emerald-600"}`}>
               {loading ? (mode === "login" ? "Signing in…" : "Creating account…") : (mode === "login" ? "Sign In" : "Create Account")}
             </button>
           </form>
@@ -1548,31 +1615,31 @@ function NavLoginModal({ onClose, onSuccess }: { onClose: () => void; onSuccess:
   );
 }
 
-function Navbar({ page, setPage, isAuthenticated, currentUser, onLoginSuccess, onLogout }: {
-  page: Page; setPage: (p: Page) => void; isAuthenticated: boolean; currentUser: UserProfile | null; onLoginSuccess: (user?: UserProfile) => void; onLogout: () => void;
+function Navbar({ page, setPage, isAuthenticated, currentUser, userRole, onLoginSuccess, onLogout }: {
+  page: Page; setPage: (p: Page) => void; isAuthenticated: boolean; currentUser: UserProfile | null; userRole: "customer" | "agent"; onLoginSuccess: (user?: UserProfile) => void; onLogout: () => void;
 }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showLooking, setShowLooking] = useState(false);
   const [showLogin, setShowLogin] = useState(false);
-  const [showUserInfo, setShowUserInfo] = useState(false);
   const navLinks: { label: string; page: Page }[] = [
     { label: "Buy", page: "buy" },
     { label: "New Developments", page: "new-developments" },
     { label: "Agents", page: "agents" },
     { label: "About", page: "about" },
+    ...(isAuthenticated && userRole === "agent" ? [{ label: "Agent Desk", page: "agent-desk" as Page }] : []),
   ];
 
   const initials = currentUser?.name?.trim()?.split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase() || "U";
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-slate-100">
-        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-40 bg-offwhite/90 backdrop-blur-xl border-b border-slate-200/80">
+        <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12 h-16 flex items-center justify-between gap-4">
           <button onClick={() => setPage("buy")}><Logo /></button>
           <nav className="hidden md:flex items-center gap-1">
             {navLinks.map(({ label, page: p }) => (
               <button key={p} onClick={() => setPage(p)}
-                className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${page === p ? "bg-slate-100 text-navy font-semibold" : "text-slate-500 hover:text-navy hover:bg-slate-50"}`}>
+                className={`px-4 py-2 rounded-xl text-sm font-medium transition-colors ${page === p ? "text-navy font-semibold bg-white border border-slate-200/80 shadow-xs" : "text-slate-500 hover:text-navy hover:bg-white/60"}`}>
                 {label}
               </button>
             ))}
@@ -1582,17 +1649,20 @@ function Navbar({ page, setPage, isAuthenticated, currentUser, onLoginSuccess, o
               <div className="flex items-center gap-2">
                 <button onClick={() => setPage("my-reservations")}
                   className={`flex items-center gap-2 px-3 py-1.5 rounded-xl transition-colors ${page === "my-reservations" ? "bg-slate-100" : "hover:bg-slate-50"}`}>
-                  <div className="w-8 h-8 rounded-full bg-emerald flex items-center justify-center text-navy text-xs font-bold">{initials}</div>
+                  {currentUser.avatarUrl ? (
+                    <img
+                      src={currentUser.avatarUrl}
+                      alt={currentUser.name}
+                      referrerPolicy="no-referrer"
+                      className="w-8 h-8 rounded-full object-cover flex-shrink-0 bg-emerald"
+                    />
+                  ) : (
+                    <div className="w-8 h-8 rounded-full bg-emerald flex items-center justify-center text-navy text-xs font-bold">{initials}</div>
+                  )}
                   <div className="hidden sm:block text-left">
                     <p className="text-xs font-bold text-navy leading-none">{currentUser.name.split(" ")[0]}</p>
                     <p className="text-[10px] text-slate-500 leading-none mt-0.5">My Reservations</p>
                   </div>
-                </button>
-                <button
-                  onClick={() => setShowUserInfo((visible) => !visible)}
-                  className="hidden sm:inline-flex items-center justify-center px-3 py-2 text-sm font-semibold text-slate-600 hover:text-navy hover:bg-slate-50 rounded-xl transition-colors"
-                >
-                  Profile
                 </button>
                 <button onClick={onLogout} className="hidden sm:inline-flex items-center justify-center px-3 py-2 text-sm font-semibold text-slate-600 hover:text-navy hover:bg-slate-50 rounded-xl transition-colors">
                   Logout
@@ -1601,7 +1671,7 @@ function Navbar({ page, setPage, isAuthenticated, currentUser, onLoginSuccess, o
             ) : (
               <>
                 <button onClick={() => setShowLogin(true)} className="hidden sm:block text-sm font-semibold text-navy hover:text-emerald transition-colors px-3 py-2">Log in</button>
-                <button onClick={() => setShowLooking(true)} className="bg-navy text-white text-sm font-semibold px-4 py-2 rounded-xl hover:bg-navy-800 transition-colors whitespace-nowrap">
+                <button onClick={() => setShowLooking(true)} className="bg-emerald text-white text-xs sm:text-sm font-semibold px-3 sm:px-4 py-2 rounded-xl hover:bg-emerald-600 transition-colors whitespace-nowrap shadow-xs">
                   Looking for a Property?
                 </button>
               </>
@@ -1609,25 +1679,6 @@ function Navbar({ page, setPage, isAuthenticated, currentUser, onLoginSuccess, o
             <button className="md:hidden p-2 text-slate-500" onClick={() => setMobileOpen(!mobileOpen)}><Ic.Menu /></button>
           </div>
         </div>
-        {showUserInfo && isAuthenticated && currentUser && (
-          <div className="absolute right-4 top-[calc(100%+0.5rem)] z-50 w-72 rounded-2xl border border-slate-100 bg-white p-4 shadow-xl">
-            <p className="text-sm font-bold text-navy">{currentUser.name}</p>
-            <div className="mt-3 space-y-2 text-xs">
-              <div>
-                <p className="font-semibold text-slate-400 uppercase tracking-wide">Email</p>
-                <p className="text-slate-600 break-words">{currentUser.email}</p>
-              </div>
-              <div>
-                <p className="font-semibold text-slate-400 uppercase tracking-wide">Phone</p>
-                <p className="text-slate-600">{currentUser.phone || "Not provided"}</p>
-              </div>
-              <div>
-                <p className="font-semibold text-slate-400 uppercase tracking-wide">Address</p>
-                <p className="text-slate-600">{currentUser.address || "Not provided"}</p>
-              </div>
-            </div>
-          </div>
-        )}
         {mobileOpen && (
           <div className="md:hidden border-t border-slate-100 bg-white px-4 py-3 space-y-1">
             {navLinks.map(({ label, page: p }) => (
@@ -1659,11 +1710,11 @@ function Navbar({ page, setPage, isAuthenticated, currentUser, onLoginSuccess, o
 // ─── Footer ───────────────────────────────────────────────────────────────────
 function Footer({ setPage }: { setPage: (p: Page) => void }) {
   return (
-    <footer className="bg-navy text-white/70 text-xs">
-      <div className="max-w-7xl mx-auto px-4 py-12 grid grid-cols-1 md:grid-cols-4 gap-8">
+    <footer className="bg-slate-100/80 text-slate-600 text-xs border-t border-slate-200">
+      <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8">
         <div className="md:col-span-1">
           <Logo />
-          <p className="text-white/50 text-xs mt-3 leading-relaxed">Full-service real estate brokerage. Verified listings, trusted agents, seamless reservations.</p>
+          <p className="text-slate-500 text-xs mt-3 leading-relaxed">Full-service real estate brokerage. Verified listings, trusted agents, seamless reservations.</p>
         </div>
         {[
           { title: "Explore", links: [["Buy Property","buy"],["New Developments","new-developments"],["Find an Agent","agents"],["About Us","about"]] },
@@ -1671,12 +1722,12 @@ function Footer({ setPage }: { setPage: (p: Page) => void }) {
           { title: "Contact", links: [["info@aeyprime.ph",""],["0970-876-9224",""],["Mon–Sat, 8am–6pm",""]] },
         ].map(({ title, links }) => (
           <div key={title}>
-            <p className="text-white font-semibold text-xs uppercase tracking-widest mb-3">{title}</p>
+            <p className="text-navy font-bold text-xs uppercase tracking-widest mb-3">{title}</p>
             <ul className="space-y-2">
               {links.map(([label, page]) => (
                 <li key={label}>
                   {page ? (
-                    <button onClick={() => setPage(page as Page)} className="hover:text-white transition-colors">{label}</button>
+                    <button onClick={() => setPage(page as Page)} className="hover:text-emerald transition-colors">{label}</button>
                   ) : (
                     <span>{label}</span>
                   )}
@@ -1686,7 +1737,7 @@ function Footer({ setPage }: { setPage: (p: Page) => void }) {
           </div>
         ))}
       </div>
-      <div className="border-t border-white/10 py-4 text-center text-[10px] text-white/30">
+      <div className="border-t border-slate-200 py-4 text-center text-[11px] text-slate-400">
         © {new Date().getFullYear()} AEY Prime Escapes. All rights reserved. Licensed by HLURB · PRC Accredited Brokerage
       </div>
     </footer>
@@ -1877,13 +1928,18 @@ function ReservationDetailDrawer({ rec, onClose, onSelectProperty }: {
             </div>
           </section>
 
-          {/* Actions */}
           <div className="grid grid-cols-2 gap-2">
-            <button
-              onClick={() => printReceipt(rec)}
-              className="flex items-center justify-center gap-2 py-3 rounded-xl border border-slate-200 text-navy text-sm font-semibold hover:bg-slate-50 transition-colors">
-              <Ic.Download /> Download Receipt
-            </button>
+            {(rec.status === "Active" || rec.status === "Completed") ? (
+              <button
+                onClick={() => printReceipt(rec)}
+                className="flex items-center justify-center gap-2 py-3 rounded-xl border border-slate-200 text-navy text-sm font-semibold hover:bg-slate-50 transition-colors">
+                <Ic.Download /> Download Receipt (PDF)
+              </button>
+            ) : (
+              <div className="flex items-center justify-center py-3 px-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-400 text-xs font-medium text-center">
+                Receipt available after payment verification
+              </div>
+            )}
             <button
               onClick={() => setShowChat(true)}
               className="flex items-center justify-center gap-2 py-3 rounded-xl bg-navy text-white text-sm font-semibold hover:bg-navy-800 transition-colors">
@@ -1898,18 +1954,23 @@ function ReservationDetailDrawer({ rec, onClose, onSelectProperty }: {
   );
 }
 
-function ReservationsDashboardPage({ reservations, currentUser, onSelectProperty, onBrowse, onCancel }: {
+function ReservationsDashboardPage({ reservations, viewings, currentUser, onSelectProperty, onBrowse, onCancel, onCancelViewing, onRefreshViewings }: {
   reservations: ReservationRecord[];
-  currentUser: { name: string; email: string } | null;
+  viewings: ViewingRequestRecord[];
+  currentUser: { name: string; email: string; phone?: string; avatarUrl?: string } | null;
   onSelectProperty: (p: Property) => void;
   onBrowse: () => void;
   onCancel: (id: string) => void;
+  onCancelViewing: (id: string) => Promise<void>;
+  onRefreshViewings: () => void;
 }) {
   const [selectedRec, setSelectedRec] = useState<ReservationRecord | null>(null);
   const [cancelTarget, setCancelTarget] = useState<ReservationRecord | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [cancelDone, setCancelDone] = useState(false);
-  const [activeTab, setActiveTab] = useState<"all" | "active" | "completed">("all");
+  const [activeTab, setActiveTab] = useState<"all" | "active" | "completed" | "viewings">("all");
+  const [showScheduleModal, setShowScheduleModal] = useState(false);
+  const [cancellingViewingId, setCancellingViewingId] = useState<string | null>(null);
 
   const displayName = currentUser?.name?.trim() || "Guest";
   const initials = currentUser?.name?.trim()?.split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase() || "G";
@@ -1921,134 +1982,301 @@ function ReservationsDashboardPage({ reservations, currentUser, onSelectProperty
     "Completed": "bg-slate-100 text-slate-600",
   };
 
+  const VIEWING_STATUS_COLOR: Record<string, string> = {
+    "Pending": "bg-amber-100 text-amber-700",
+    "Approved": "bg-green-100 text-green-700",
+    "Scheduled": "bg-green-100 text-green-700",
+    "Reschedule Suggested": "bg-blue-100 text-blue-700",
+    "Completed": "bg-slate-100 text-slate-600",
+    "Cancelled": "bg-red-100 text-red-600",
+    "Declined": "bg-red-100 text-red-600",
+  };
+
   const filtered = reservations.filter((r) => {
     if (activeTab === "active") return r.status === "Active" || r.status === "For Review";
     if (activeTab === "completed") return r.status === "Completed";
     return true;
   });
 
+  const handleCancelViewingClick = async (id: string) => {
+    setCancellingViewingId(id);
+    try {
+      await onCancelViewing(id);
+    } finally {
+      setCancellingViewingId(null);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-offwhite">
       {/* Hero */}
       <section className="bg-navy py-12">
-        <div className="max-w-4xl mx-auto px-4">
+        <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12">
           <div className="flex items-center gap-3 mb-2">
-            <div className="w-10 h-10 rounded-full bg-emerald flex items-center justify-center text-navy font-bold text-sm flex-shrink-0">{initials}</div>
+            {currentUser?.avatarUrl ? (
+              <img
+                src={currentUser.avatarUrl}
+                alt={displayName}
+                referrerPolicy="no-referrer"
+                className="w-10 h-10 rounded-full object-cover flex-shrink-0 bg-emerald"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-full bg-emerald flex items-center justify-center text-navy font-bold text-sm flex-shrink-0">{initials}</div>
+            )}
             <div>
               <p className="text-white/60 text-xs">Logged in as</p>
               <p className="text-white font-bold text-sm">{displayName}</p>
             </div>
           </div>
-          <h1 className="text-3xl font-bold text-white mt-4" style={{ fontFamily: "var(--font-display)" }}>My Reservations</h1>
-          <p className="text-white/60 text-sm mt-1">Track every detail of your reserved properties in one place.</p>
+          <h1 className="text-3xl font-bold text-white mt-4" style={{ fontFamily: "var(--font-display)" }}>My Reservations &amp; Viewings</h1>
+          <p className="text-white/60 text-sm mt-1">Track every detail of your reserved properties and scheduled viewing requests in one place.</p>
         </div>
       </section>
 
       {/* Summary strip */}
       <div className="bg-white border-b border-slate-100">
-        <div className="max-w-4xl mx-auto px-4 py-4 grid grid-cols-3 divide-x divide-slate-100">
+        <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12 py-4 grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100">
           {[
             ["Total Reserved", String(reservations.length)],
             ["Total Committed", `₱${(reservations.reduce((s, r) => s + r.amtPaid, 0) / 1_000_000).toFixed(1)}M`],
             ["Properties Active", String(reservations.filter(r => r.status === "Active").length)],
+            ["Viewing Requests", String(viewings.length)],
           ].map(([label, val]) => (
-            <div key={label} className="text-center px-4">
-              <p className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>{val}</p>
-              <p className="text-xs text-slate-500 mt-0.5">{label}</p>
+            <div key={label} className="text-center px-2 sm:px-4 py-2 sm:py-0">
+              <p className="text-lg sm:text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>{val}</p>
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5">{label}</p>
             </div>
           ))}
         </div>
       </div>
 
-      <div className="max-w-4xl mx-auto px-4 py-8">
-        {/* Tabs */}
-        <div className="flex gap-2 mb-6">
-          {(["all","active","completed"] as const).map((t) => (
-            <button key={t} onClick={() => setActiveTab(t)}
-              className={`px-4 py-2 rounded-xl text-sm font-semibold capitalize transition-colors ${activeTab === t ? "bg-navy text-white" : "bg-white text-slate-500 border border-slate-200 hover:border-navy hover:text-navy"}`}>
-              {t === "all" ? `All (${reservations.length})` : t === "active" ? "Active" : "Completed"}
-            </button>
-          ))}
+      <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12 py-8">
+        {/* Tabs + Schedule CTA */}
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div className="flex flex-wrap gap-2">
+            {(["all", "viewings", "active", "completed"] as const).map((t) => (
+              <button key={t} onClick={() => setActiveTab(t)}
+                className={`px-4 py-2 rounded-xl text-sm font-semibold transition-colors ${activeTab === t ? "bg-navy text-white" : "bg-white text-slate-500 border border-slate-200 hover:border-navy hover:text-navy"}`}>
+                {t === "all"
+                  ? `All (${reservations.length + viewings.length})`
+                  : t === "viewings"
+                  ? `Viewing Requests (${viewings.length})`
+                  : t === "active"
+                  ? "Active"
+                  : "Completed"}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={() => setShowScheduleModal(true)}
+            className="px-4 py-2 rounded-xl bg-emerald text-navy text-sm font-bold hover:bg-emerald-600 transition-colors flex items-center gap-1.5"
+          >
+            <Ic.Calendar /> Schedule Viewing
+          </button>
         </div>
 
-        {/* Reservation cards */}
-        {filtered.length === 0 ? (
-          <div className="text-center py-20 space-y-3">
-            <div className="w-16 h-16 rounded-full bg-slate-100 flex items-center justify-center mx-auto">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#B89870" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M9 21V9"/></svg>
+        {/* Viewing Requests Section (shown on Viewing Requests tab, or on All tab when present) */}
+        {(activeTab === "viewings" || (activeTab === "all" && viewings.length > 0)) && (
+          <div className={activeTab === "all" ? "mb-10" : ""}>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>
+                My Viewing Requests ({viewings.length})
+              </h2>
             </div>
-            <p className="text-slate-500 font-semibold text-base">
-              {reservations.length === 0 ? "You haven't reserved a property yet." : "No reservations in this category."}
-            </p>
-            <p className="text-xs text-slate-400 max-w-xs mx-auto">
-              {reservations.length === 0 ? "Browse our listings and click \"Reserve This Property\" to get started." : "Switch tabs to see all your reservations."}
-            </p>
-            {reservations.length === 0 && (
-              <button onClick={onBrowse} className="mt-2 px-6 py-2.5 rounded-xl bg-emerald text-navy text-sm font-bold hover:bg-emerald-600 transition-colors">Browse Properties</button>
+
+            {viewings.length === 0 ? (
+              <div className="text-center py-16 bg-white rounded-3xl border border-slate-200/70 space-y-3">
+                <div className="w-16 h-16 rounded-full bg-slate-100 flex items-center justify-center mx-auto text-emerald-700">
+                  <Ic.Calendar />
+                </div>
+                <p className="text-slate-600 font-semibold text-base">No viewing requests yet.</p>
+                <p className="text-xs text-slate-400 max-w-xs mx-auto">Schedule a site visit or online meeting with an agent and it will appear here.</p>
+                <button
+                  onClick={() => setShowScheduleModal(true)}
+                  className="mt-2 px-6 py-2.5 rounded-xl bg-emerald text-navy text-sm font-bold hover:bg-emerald-600 transition-colors"
+                >
+                  Schedule a Viewing
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {viewings.map((v) => {
+                  const prop = v.property || PROPERTIES.find((p) => p.id === v.propertyId);
+                  const agent = AGENTS.find((a) => a.id === v.agentId) || prop?.agent;
+                  const canCancel = !["Cancelled", "Declined", "Completed"].includes(v.status);
+                  return (
+                    <div key={v.id} className="bg-white rounded-3xl border border-slate-200/70 shadow-sm hover:shadow-md transition-shadow overflow-hidden">
+                      <div className="flex flex-col sm:flex-row gap-4 p-4 sm:p-5">
+                        {prop?.images?.[0] && (
+                          <img
+                            src={prop.images[0]}
+                            alt={prop.title}
+                            className="w-full h-44 sm:w-24 sm:h-24 rounded-2xl object-cover bg-slate-200 flex-shrink-0 cursor-pointer hover:brightness-95 transition"
+                            onClick={() => onSelectProperty(prop)}
+                          />
+                        )}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-start justify-between gap-2 mb-1">
+                            <button
+                              type="button"
+                              onClick={() => prop && onSelectProperty(prop)}
+                              className="font-bold text-navy text-sm leading-tight text-left hover:underline"
+                            >
+                              {prop?.title || `Property ${v.propertyId}`}
+                            </button>
+                            <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full flex-shrink-0 ${VIEWING_STATUS_COLOR[v.status] || "bg-slate-100 text-slate-600"}`}>
+                              {v.status}
+                            </span>
+                          </div>
+                          {prop?.address && <p className="text-xs text-slate-500 truncate">{prop.address}</p>}
+
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2.5 text-xs">
+                            <span className="text-slate-500">Date: <span className="text-navy font-semibold">{v.viewingDate}</span></span>
+                            <span className="text-slate-500">Time: <span className="text-navy font-semibold">{v.timeSlot}</span></span>
+                            <span className="text-slate-500">Type: <span className="text-navy font-semibold">{v.viewingType === "online_meeting" ? "Online Meeting" : "Site Visit"}</span></span>
+                            <span className="text-slate-500">Visitor: <span className="text-navy font-semibold">{v.visitorName}</span></span>
+                            {v.visitorPhone && <span className="text-slate-500">Phone: <span className="text-navy font-semibold">{v.visitorPhone}</span></span>}
+                          </div>
+
+                          {(v.suggestedDate || v.agentNote) && (
+                            <div className="mt-3 p-3 rounded-xl bg-blue-50 border border-blue-100 text-xs text-blue-800 space-y-0.5">
+                              {v.suggestedDate && (
+                                <p className="font-semibold">
+                                  Agent suggested new schedule: {v.suggestedDate}{v.suggestedTimeSlot ? ` at ${v.suggestedTimeSlot}` : ""}
+                                </p>
+                              )}
+                              {v.agentNote && <p>Note: {v.agentNote}</p>}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="border-t border-slate-100 px-5 py-3 flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          {agent?.avatar && (
+                            <img src={agent.avatar} alt={agent.name} className="w-6 h-6 rounded-full object-cover bg-slate-200 flex-shrink-0" />
+                          )}
+                          <span className="text-xs text-slate-500 truncate">
+                            Agent: <span className="font-semibold text-navy">{agent?.name || "Assigned Agent"}</span>
+                          </span>
+                        </div>
+                        <div className="flex gap-2 flex-shrink-0">
+                          {canCancel && (
+                            <button
+                              type="button"
+                              disabled={cancellingViewingId === v.id}
+                              onClick={() => void handleCancelViewingClick(v.id)}
+                              className="px-3 py-1.5 rounded-lg border border-red-200 text-red-500 text-xs font-semibold hover:bg-red-50 transition-colors disabled:opacity-50"
+                            >
+                              {cancellingViewingId === v.id ? "Cancelling..." : "Cancel Request"}
+                            </button>
+                          )}
+                          {prop && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProperty(prop)}
+                              className="px-3 py-1.5 rounded-lg bg-navy text-white text-xs font-semibold hover:bg-navy-800 transition-colors"
+                            >
+                              View Property
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
-        ) : (
-          <div className="space-y-4">
-            {filtered.map((rec) => {
-              const price = rec.property.price;
-              const balance = price - rec.amtPaid;
-              return (
-                <div key={rec.id} className="bg-white rounded-2xl border border-slate-100 shadow-sm hover:shadow-md transition-shadow overflow-hidden">
-                  <div className="flex gap-4 p-5">
-                    {/* Property image */}
-                    <img
-                      src={rec.property.images[0]} alt={rec.property.title}
-                      className="w-24 h-24 rounded-xl object-cover bg-slate-200 flex-shrink-0 cursor-pointer hover:brightness-95 transition"
-                      onClick={() => { onSelectProperty(rec.property); }}
-                    />
-                    {/* Main info */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2 mb-1">
-                        <p className="font-bold text-navy text-sm leading-tight">{rec.property.title}</p>
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex-shrink-0 ${STATUS_COLOR[rec.status]}`}>{rec.status}</span>
-                      </div>
-                      <p className="text-xs text-slate-500 truncate">{rec.property.city}</p>
-                      <p className="text-xs text-slate-400 font-mono mt-0.5">{rec.id}</p>
-                      <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-xs">
-                        <span className="text-slate-500">Plan: <span className="text-navy font-semibold">{rec.plan === "downpayment" ? "20% Down" : "Reservation"}</span></span>
-                        <span className="text-slate-500">Paid: <span className="font-semibold" style={{ color: "#D4A373" }}>{formatPrice(rec.amtPaid)}</span></span>
-                        <span className="text-slate-500">Balance: <span className="text-navy font-semibold">{formatPrice(balance)}</span></span>
-                      </div>
-                    </div>
-                  </div>
+        )}
 
-                  {/* Payment progress bar */}
-                  <div className="px-5 pb-4">
-                    <div className="flex justify-between text-[10px] text-slate-400 mb-1">
-                      <span>Payment Progress</span>
-                      <span>{Math.round((rec.amtPaid / price) * 100)}% paid</span>
-                    </div>
-                    <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                      <div className="h-full rounded-full" style={{ width: `${(rec.amtPaid / price) * 100}%`, backgroundColor: "#D4A373" }} />
-                    </div>
-                  </div>
-
-                  {/* Action row */}
-                  <div className="border-t border-slate-100 px-5 py-3 flex items-center gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 flex-1 min-w-0">
-                      <img src={rec.property.agent.avatar} alt={rec.property.agent.name} className="w-6 h-6 rounded-full object-cover bg-slate-200 flex-shrink-0" />
-                      <span className="text-xs text-slate-500 truncate">Agent: <span className="font-semibold text-navy">{rec.property.agent.name}</span></span>
-                    </div>
-                    <div className="flex gap-2 flex-shrink-0">
-                      <button onClick={() => setCancelTarget(rec)}
-                        className="px-3 py-1.5 rounded-lg border border-red-200 text-red-500 text-xs font-semibold hover:bg-red-50 transition-colors">
-                        Cancel
-                      </button>
-                      <button onClick={() => setSelectedRec(rec)}
-                        className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-navy text-white text-xs font-semibold hover:bg-navy-800 transition-colors">
-                        View Record
-                      </button>
-                    </div>
-                  </div>
+        {/* Reservation cards */}
+        {activeTab !== "viewings" && (
+          <>
+            {activeTab === "all" && viewings.length > 0 && (
+              <h2 className="text-lg font-bold text-navy mb-4" style={{ fontFamily: "var(--font-display)" }}>
+                My Property Reservations ({reservations.length})
+              </h2>
+            )}
+            {filtered.length === 0 ? (
+              <div className="text-center py-20 space-y-3">
+                <div className="w-16 h-16 rounded-full bg-slate-100 flex items-center justify-center mx-auto">
+                  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#B89870" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18M9 21V9"/></svg>
                 </div>
-              );
-            })}
-          </div>
+                <p className="text-slate-500 font-semibold text-base">
+                  {reservations.length === 0 ? "You haven't reserved a property yet." : "No reservations in this category."}
+                </p>
+                <p className="text-xs text-slate-400 max-w-xs mx-auto">
+                  {reservations.length === 0 ? "Browse our listings and click \"Reserve This Property\" to get started." : "Switch tabs to see all your reservations."}
+                </p>
+                {reservations.length === 0 && (
+                  <button onClick={onBrowse} className="mt-2 px-6 py-2.5 rounded-xl bg-emerald text-navy text-sm font-bold hover:bg-emerald-600 transition-colors">Browse Properties</button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filtered.map((rec) => {
+                  const price = rec.property.price;
+                  const balance = price - rec.amtPaid;
+                  return (
+                    <div key={rec.id} className="bg-white rounded-3xl border border-slate-200/70 shadow-sm hover:shadow-md transition-shadow overflow-hidden">
+                      <div className="flex flex-col sm:flex-row gap-4 p-4 sm:p-5">
+                        {/* Property image */}
+                        <img
+                          src={rec.property.images[0]} alt={rec.property.title}
+                          className="w-full h-44 sm:w-24 sm:h-24 rounded-2xl object-cover bg-slate-200 flex-shrink-0 cursor-pointer hover:brightness-95 transition"
+                          onClick={() => { onSelectProperty(rec.property); }}
+                        />
+                        {/* Main info */}
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-start justify-between gap-2 mb-1">
+                            <p className="font-bold text-navy text-sm leading-tight">{rec.property.title}</p>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full flex-shrink-0 ${STATUS_COLOR[rec.status]}`}>{rec.status}</span>
+                          </div>
+                          <p className="text-xs text-slate-500 truncate">{rec.property.city}</p>
+                          <p className="text-xs text-slate-400 font-mono mt-0.5">{rec.id}</p>
+                          <div className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-xs">
+                            <span className="text-slate-500">Plan: <span className="text-navy font-semibold">{rec.plan === "downpayment" ? "20% Down" : "Reservation"}</span></span>
+                            <span className="text-slate-500">Paid: <span className="font-semibold" style={{ color: "#D4A373" }}>{formatPrice(rec.amtPaid)}</span></span>
+                            <span className="text-slate-500">Balance: <span className="text-navy font-semibold">{formatPrice(balance)}</span></span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Payment progress bar */}
+                      <div className="px-5 pb-4">
+                        <div className="flex justify-between text-[10px] text-slate-400 mb-1">
+                          <span>Payment Progress</span>
+                          <span>{Math.round((rec.amtPaid / price) * 100)}% paid</span>
+                        </div>
+                        <div className="h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                          <div className="h-full rounded-full" style={{ width: `${(rec.amtPaid / price) * 100}%`, backgroundColor: "#D4A373" }} />
+                        </div>
+                      </div>
+
+                      {/* Action row */}
+                      <div className="border-t border-slate-100 px-5 py-3 flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <img src={rec.property.agent.avatar} alt={rec.property.agent.name} className="w-6 h-6 rounded-full object-cover bg-slate-200 flex-shrink-0" />
+                          <span className="text-xs text-slate-500 truncate">Agent: <span className="font-semibold text-navy">{rec.property.agent.name}</span></span>
+                        </div>
+                        <div className="flex gap-2 flex-shrink-0">
+                          <button onClick={() => setCancelTarget(rec)}
+                            className="px-3 py-1.5 rounded-lg border border-red-200 text-red-500 text-xs font-semibold hover:bg-red-50 transition-colors">
+                            Cancel
+                          </button>
+                          <button onClick={() => setSelectedRec(rec)}
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-navy text-white text-xs font-semibold hover:bg-navy-800 transition-colors">
+                            View Record
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
 
         {/* Browse CTA */}
@@ -2066,6 +2294,16 @@ function ReservationsDashboardPage({ reservations, currentUser, onSelectProperty
           rec={selectedRec}
           onClose={() => setSelectedRec(null)}
           onSelectProperty={(p) => { setSelectedRec(null); onSelectProperty(p); }}
+        />
+      )}
+
+      {showScheduleModal && (
+        <ScheduleViewingModal
+          currentUser={currentUser}
+          onClose={() => {
+            setShowScheduleModal(false);
+            onRefreshViewings();
+          }}
         />
       )}
 
@@ -2137,30 +2375,199 @@ function ReservationsDashboardPage({ reservations, currentUser, onSelectProperty
 export default function App() {
   const [page, setPage] = useState<Page>("buy");
   const [selectedProperty, setSelectedProperty] = useState<Property | null>(null);
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => getStoredCurrentUser());
+  const [isAuthenticated, setIsAuthenticated] = useState(() => Boolean(getStoredCurrentUser()));
+  const [userRole, setUserRole] = useState<"customer" | "agent">("customer");
   const [authContext, setAuthContext] = useState<{ property: Property; action: string } | null>(null);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [authBannerError, setAuthBannerError] = useState<string | null>(null);
   const [reservations, setReservations] = useState<ReservationRecord[]>(() => getStoredReservations(getStoredCurrentUser()?.email));
+  const [viewings, setViewings] = useState<ViewingRequestRecord[]>([]);
+
+  const loadViewings = useCallback(async () => {
+    if (!isAuthenticated) {
+      setViewings([]);
+      return;
+    }
+    try {
+      const res = await apiRequest<{ viewings: Array<any> }>("/api/viewings");
+      const mapped: ViewingRequestRecord[] = (res.viewings || []).map((v) => ({
+        id: v.id,
+        propertyId: v.property_id,
+        property: PROPERTIES.find((p) => p.id === v.property_id),
+        agentId: v.agent_id || "a1",
+        viewingDate: v.viewing_date || "",
+        timeSlot: v.time_slot || "",
+        viewingType: v.viewing_type === "online_meeting" ? "online_meeting" : "site_visit",
+        visitorName: v.visitor_name || "",
+        visitorPhone: v.visitor_phone || "",
+        status: v.status || "Pending",
+        suggestedDate: v.suggested_date || null,
+        suggestedTimeSlot: v.suggested_time_slot || null,
+        agentNote: v.agent_note || null,
+        createdAt: v.created_at,
+      }));
+      setViewings(mapped);
+    } catch {
+      if (currentUser?.id) {
+        const { data } = await supabase
+          .from("viewings")
+          .select("*")
+          .eq("user_id", currentUser.id)
+          .order("created_at", { ascending: false });
+        if (data) {
+          setViewings(data.map((v: any) => ({
+            id: v.id,
+            propertyId: v.property_id,
+            property: PROPERTIES.find((p) => p.id === v.property_id),
+            agentId: v.agent_id || "a1",
+            viewingDate: v.viewing_date || "",
+            timeSlot: v.time_slot || "",
+            viewingType: v.viewing_type === "online_meeting" ? "online_meeting" : "site_visit",
+            visitorName: v.visitor_name || "",
+            visitorPhone: v.visitor_phone || "",
+            status: v.status || "Pending",
+            suggestedDate: v.suggested_date || null,
+            suggestedTimeSlot: v.suggested_time_slot || null,
+            agentNote: v.agent_note || null,
+            createdAt: v.created_at,
+          })));
+        }
+      }
+    }
+  }, [isAuthenticated, currentUser?.id]);
+
+  const handleCancelViewing = useCallback(async (id: string) => {
+    try {
+      await apiRequest(`/api/viewings/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ action: "cancel" }),
+      });
+    } catch {
+      await supabase
+        .from("viewings")
+        .update({ status: "Cancelled", updated_at: new Date().toISOString() })
+        .eq("id", id);
+    }
+    await loadViewings();
+  }, [loadViewings]);
 
   useEffect(() => {
-    void syncAgents();
-  }, []);
+    void loadViewings();
+  }, [loadViewings, page]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onUpdated = () => { void loadViewings(); };
+    window.addEventListener("aey:viewings-updated", onUpdated);
+    return () => window.removeEventListener("aey:viewings-updated", onUpdated);
+  }, [loadViewings]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setUserRole("customer");
+      return;
+    }
+    let active = true;
+    void apiRequest<{ role: "customer" | "agent" }>("/api/auth/me")
+      .then((res) => { if (active && res.role) setUserRole(res.role); })
+      .catch(() => { if (active) setUserRole("customer"); });
+
+    void apiRequest<{ reservations: Array<any>; payments: Array<any> }>("/api/reservations")
+      .then((res) => {
+        if (!active || !res.reservations?.length) return;
+        const mapped: ReservationRecord[] = res.reservations
+          .map((r) => {
+            const prop = PROPERTIES.find((p) => p.id === r.property_id);
+            if (!prop) return null;
+            const pay = (res.payments || []).find((p) => p.reservation_id === r.id);
+            return {
+              id: r.id,
+              property: prop,
+              plan: r.plan || "reservation",
+              mop: pay?.method || "",
+              buyerName: r.buyer_name || "",
+              buyerEmail: r.buyer_email || "",
+              buyerPhone: r.buyer_phone || "",
+              dateCreated: r.date_created || new Date(r.created_at).toLocaleDateString("en-PH"),
+              status: r.status || "Pending Payment",
+              amtPaid: Number(r.amt_paid || 0),
+              loanYears: r.events?.loanYears,
+              downPct: r.events?.downPct,
+            } as ReservationRecord;
+          })
+          .filter(Boolean) as ReservationRecord[];
+        if (mapped.length) setReservations(mapped);
+      })
+      .catch(() => {});
+
+    return () => { active = false; };
+  }, [isAuthenticated, currentUser?.id]);
 
   useEffect(() => {
     let isMounted = true;
 
+    const restorePendingOAuthProperty = () => {
+      if (typeof window === "undefined") return;
+      const pendingPropertyId = window.sessionStorage.getItem(PENDING_OAUTH_PROPERTY_KEY);
+      if (!pendingPropertyId) return;
+      window.sessionStorage.removeItem(PENDING_OAUTH_PROPERTY_KEY);
+      const matched = PROPERTIES.find((p) => p.id === pendingPropertyId);
+      if (matched) {
+        setSelectedProperty(matched);
+        setPage("pdp");
+      }
+    };
+
+    const getOAuthUrlError = () => {
+      if (typeof window === "undefined") return null;
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      const errorDesc =
+        searchParams.get("error_description") ||
+        hashParams.get("error_description") ||
+        searchParams.get("error") ||
+        hashParams.get("error");
+      return errorDesc ? decodeURIComponent(errorDesc.replace(/\+/g, " ")) : null;
+    };
+
+    const cleanOAuthCallbackUrl = () => {
+      if (typeof window === "undefined") return;
+      const url = new URL(window.location.href);
+      const hasOAuthParams =
+        url.searchParams.has("code") ||
+        url.searchParams.has("error") ||
+        url.searchParams.has("error_description");
+      if (hasOAuthParams) {
+        url.searchParams.delete("code");
+        url.searchParams.delete("error");
+        url.searchParams.delete("error_code");
+        url.searchParams.delete("error_description");
+        window.history.replaceState({}, document.title, `${url.pathname}${url.search}`);
+      }
+    };
+
     const restoreSession = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
+      const oauthUrlError = getOAuthUrlError();
+      const { data: { session }, error: sessionError } = await supabase.auth.getSession();
       if (!isMounted) return;
 
       const sessionUser = getAuthUserProfile(session?.user ?? null);
       if (sessionUser) {
+        setAuthBannerError(null);
         await syncCustomer(sessionUser);
+        setStoredCurrentUser(sessionUser);
         setCurrentUser(sessionUser);
         setIsAuthenticated(true);
         setReservations(getStoredReservations(sessionUser.email));
+        restorePendingOAuthProperty();
+        cleanOAuthCallbackUrl();
         return;
+      }
+
+      if (oauthUrlError || sessionError) {
+        setAuthBannerError(oauthUrlError || getAuthErrorMessage(sessionError));
+        cleanOAuthCallbackUrl();
       }
 
       const currentUserFromStorage = getStoredCurrentUser();
@@ -2171,12 +2578,28 @@ export default function App() {
 
     restoreSession();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!isMounted) return;
       const nextUser = getAuthUserProfile(session?.user ?? null);
-      if (nextUser) void syncCustomer(nextUser);
-      setCurrentUser(nextUser);
-      setIsAuthenticated(Boolean(nextUser));
-      setReservations(getStoredReservations(nextUser?.email));
+      if (nextUser) {
+        void syncCustomer(nextUser);
+        setStoredCurrentUser(nextUser);
+        setCurrentUser(nextUser);
+        setIsAuthenticated(true);
+        setReservations(getStoredReservations(nextUser.email));
+        restorePendingOAuthProperty();
+        cleanOAuthCallbackUrl();
+      } else if (event === "SIGNED_OUT") {
+        setStoredCurrentUser(null);
+        setCurrentUser(null);
+        setIsAuthenticated(false);
+        setReservations([]);
+      } else {
+        const fallbackUser = getStoredCurrentUser();
+        setCurrentUser(fallbackUser);
+        setIsAuthenticated(Boolean(fallbackUser));
+        setReservations(getStoredReservations(fallbackUser?.email));
+      }
     });
 
     return () => {
@@ -2227,15 +2650,30 @@ export default function App() {
         setPage={(p) => { setPage(p); if (p !== "pdp") setSelectedProperty(null); }}
         isAuthenticated={isAuthenticated}
         currentUser={currentUser}
+        userRole={userRole}
         onLoginSuccess={handleAuthSuccess}
         onLogout={handleLogout}
       />
+
+      {authBannerError && (
+        <div className="bg-red-50 border-b border-red-200 px-4 py-3 text-xs text-red-700 flex items-center justify-between gap-3">
+          <span>Google sign-in did not complete: {authBannerError}</span>
+          <button
+            type="button"
+            onClick={() => setAuthBannerError(null)}
+            className="font-semibold text-red-800 hover:underline flex-shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <main className="flex-1">
         {showPdp ? (
           <PropertyDetailPage
             property={selectedProperty}
             isAuthenticated={isAuthenticated}
+            currentUser={currentUser}
             onAuthRequired={handleAuthRequired}
             onBack={() => { setPage("buy"); setSelectedProperty(null); }}
             onReserved={(rec) => setReservations((prev) => {
@@ -2248,16 +2686,22 @@ export default function App() {
               setPage("my-reservations");
               setSelectedProperty(null);
             }}
+            onSelectProperty={handleSelectProperty}
+            pendingAction={pendingAction}
+            onAutoOpenConsumed={() => setPendingAction(null)}
           />
         ) : page === "buy" ? (
-          <BuyPage onSelectProperty={handleSelectProperty} />
+          <BuyPage onSelectProperty={handleSelectProperty} onNavigate={(p) => setPage(p)} />
         ) : page === "new-developments" ? (
           <NewDevelopmentsPage onSelectProperty={handleSelectProperty} />
         ) : page === "agents" ? (
-          <AgentsPage />
+          <AgentsPage onSelectProperty={handleSelectProperty} />
+        ) : page === "agent-desk" && userRole === "agent" ? (
+          <AgentPortalPage />
         ) : page === "my-reservations" ? (
           <ReservationsDashboardPage
             reservations={reservations}
+            viewings={viewings}
             currentUser={currentUser}
             onSelectProperty={handleSelectProperty}
             onBrowse={() => setPage("buy")}
@@ -2266,6 +2710,8 @@ export default function App() {
               saveStoredReservations(next, currentUser?.email);
               return next;
             })}
+            onCancelViewing={handleCancelViewing}
+            onRefreshViewings={() => { void loadViewings(); }}
           />
         ) : (
           <AboutPage setPage={setPage} />

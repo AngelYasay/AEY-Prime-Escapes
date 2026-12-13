@@ -5,36 +5,36 @@
   --font-display: 'DM Serif Display', serif;
   --font-sans: 'Plus Jakarta Sans', sans-serif;
 
-  /* ── Primary brand dark (replaces navy) ── */
-  --color-navy:     #3D2B1F;
-  --color-navy-800: #2A1F17;
-  --color-navy-700: #4A3728;
+  /* ── Primary brand dark (deep warm charcoal) ── */
+  --color-navy:     #1F1C18;
+  --color-navy-800: #14120F;
+  --color-navy-700: #332E27;
 
-  /* ── Primary action: caramel tan (replaces emerald) ── */
-  --color-emerald:     #D4A373;
-  --color-emerald-600: #B8895A;
-  --color-emerald-700: #8B6239;
-  --color-emerald-100: #F5E2C8;
-  --color-emerald-50:  #FDF4E9;
+  /* ── Primary action: champagne gold ── */
+  --color-emerald:     #B98B48;
+  --color-emerald-600: #9E7439;
+  --color-emerald-700: #7D5B2B;
+  --color-emerald-100: #F4EBD9;
+  --color-emerald-50:  #FAF4E8;
 
-  /* ── Salmon blush secondary accent ── */
-  --color-blush:     #FCB9B2;
-  --color-blush-600: #F0958B;
-  --color-blush-100: #FDE8E6;
-  --color-blush-50:  #FEF4F3;
+  /* ── Warm champagne secondary accent ── */
+  --color-blush:     #E8D5B7;
+  --color-blush-600: #8D6A36;
+  --color-blush-100: #F6EFE2;
+  --color-blush-50:  #FBF8F1;
 
   /* ── Page & surface backgrounds ── */
-  --color-offwhite: #FEFAE0;
+  --color-offwhite: #FAF7F2;
 
-  /* ── Warm slate overrides ── */
-  --color-slate-50:  #FAEDCD;
-  --color-slate-100: #F2E0BB;
-  --color-slate-200: #E8D0A0;
-  --color-slate-300: #D9BC84;
-  --color-slate-400: #B89870;
-  --color-slate-500: #8B6F50;
-  --color-slate-600: #6B5138;
-  --color-slate-700: #4A3520;
+  /* ── Warm stone slate overrides ── */
+  --color-slate-50:  #F7F3EC;
+  --color-slate-100: #EFE9DE;
+  --color-slate-200: #E5DDD0;
+  --color-slate-300: #D6CBB8;
+  --color-slate-400: #9A8F7E;
+  --color-slate-500: #73695B;
+  --color-slate-600: #544C41;
+  --color-slate-700: #363028;
 
   /* ── Status badge supporting colors ── */
   --color-blue-50:    #EFF6FF;
@@ -51,10 +51,18 @@
 }
 
 html, body, #root {
-  height: 100%;
+  min-height: 100%;
+  width: 100%;
   font-family: var(--font-sans);
-  background-color: #FEFAE0;
-  color: #3D2B1F;
+  background-color: #FAF7F2;
+  color: #1F1C18;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+html, body {
+  overflow-x: clip;
+  scroll-behavior: smooth;
 }
 
 * { scrollbar-width: none; }

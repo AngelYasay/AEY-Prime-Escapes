@@ -26,27 +26,27 @@ export default function AboutPage({ setPage }: { setPage: (p: Page) => void }) {
           <img src="https://images.unsplash.com/photo-1613490493576-7fde63acd811?w=1600&h=700&fit=crop&auto=format" alt="About AEY Prime" className="w-full h-full object-cover opacity-15" />
           <div className="absolute inset-0 bg-gradient-to-b from-navy/80 to-navy" />
         </div>
-        <div className="relative max-w-3xl mx-auto px-4 py-24 text-center">
+        <div className="relative max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-16 sm:py-24 text-center">
           <Logo size="lg" />
-          <h1 className="text-4xl md:text-5xl font-bold text-white mt-8 mb-4 leading-tight" style={{ fontFamily: "var(--font-display)" }}>
+          <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold text-white mt-8 mb-4 leading-tight" style={{ fontFamily: "var(--font-display)" }}>
             Built on <em>17 Years</em><br />of Philippine Real Estate
           </h1>
-          <p className="text-white/60 text-base leading-relaxed">AEY Prime Escapes is a full-service real estate brokerage helping Filipinos and global investors find, reserve, and acquire properties across the Philippines — with integrity, clarity, and care.</p>
+          <p className="text-white/70 text-sm sm:text-base leading-relaxed">AEY Prime Escapes is a full-service real estate brokerage helping Filipinos and global investors find, reserve, and acquire properties across the Philippines — with integrity, clarity, and care.</p>
         </div>
       </section>
 
       <div className="bg-white border-b border-slate-100">
-        <div className="max-w-7xl mx-auto px-4 py-8 grid grid-cols-2 md:grid-cols-4 divide-x divide-slate-100">
+        <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12 py-6 sm:py-8 grid grid-cols-2 md:grid-cols-4 gap-y-4 md:gap-y-0 md:divide-x divide-slate-100">
           {[ ["₱18B+", "In Transactions"], ["1,284", "Active Listings"], ["3,200+", "Families Served"], ["17", "Years in Business"] ].map(([val, label]) => (
-            <div key={label} className="text-center px-6 py-2">
-              <p className="text-3xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>{val}</p>
+            <div key={label} className="text-center px-3 sm:px-6 py-2">
+              <p className="text-2xl sm:text-3xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>{val}</p>
               <p className="text-xs text-slate-500 mt-1">{label}</p>
             </div>
           ))}
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-4">
+      <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12">
         <section className="py-16 grid md:grid-cols-2 gap-12 items-center">
           <div>
             <span className="text-xs font-bold uppercase tracking-widest text-emerald">Our Mission</span>
@@ -69,7 +69,7 @@ export default function AboutPage({ setPage }: { setPage: (p: Page) => void }) {
           </div>
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
             {values.map(({ title, body }) => (
-              <div key={title} className="bg-white rounded-2xl border border-slate-100 p-6 hover:shadow-md transition-shadow">
+              <div key={title} className="bg-white rounded-3xl border border-slate-200/70 p-6 shadow-[0_4px_20px_-6px_rgba(61,43,31,0.06)] hover:shadow-md transition-all">
                 <h3 className="font-bold text-navy text-base mb-2">{title}</h3>
                 <p className="text-xs text-slate-600 leading-relaxed">{body}</p>
               </div>
@@ -100,14 +100,14 @@ export default function AboutPage({ setPage }: { setPage: (p: Page) => void }) {
         </section>
 
         <section className="pb-16">
-          <div className="bg-navy rounded-3xl p-10 md:p-14 text-center">
+          <div className="bg-gradient-to-r from-[#B98B48] via-[#C69A58] to-[#A67B3D] rounded-3xl p-10 md:p-14 text-center shadow-lg">
             <h2 className="text-3xl font-bold text-white mb-3" style={{ fontFamily: "var(--font-display)" }}>Ready to Find Your Property?</h2>
-            <p className="text-white/60 mb-7 text-sm">Browse 1,284 verified listings or talk to one of our expert agents today.</p>
+            <p className="text-white/85 mb-7 text-sm">Browse 1,284 verified listings or talk to one of our expert agents today.</p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <button onClick={() => setPage("buy")} className="px-8 py-3.5 rounded-xl bg-emerald text-navy font-bold text-sm hover:bg-emerald-600 transition-colors">
+              <button onClick={() => setPage("buy")} className="px-8 py-3.5 rounded-xl bg-white text-navy font-bold text-sm hover:bg-slate-50 transition-colors shadow-xs">
                 Browse Listings
               </button>
-              <button onClick={() => setPage("agents")} className="px-8 py-3.5 rounded-xl border border-white/30 text-white font-semibold text-sm hover:bg-white/10 transition-colors">
+              <button onClick={() => setPage("agents")} className="px-8 py-3.5 rounded-xl border border-white/50 text-white font-semibold text-sm hover:bg-white/15 transition-colors">
                 Talk to an Agent
               </button>
             </div>

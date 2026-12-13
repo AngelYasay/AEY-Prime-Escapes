@@ -1,3 +1,19 @@
+import haciendaVerdeExterior from "./assets/hacienda-verde.jpg";
+import mariaSantosAvatar from "./assets/maria-santos.jpg";
+import skylineTower1 from "./assets/skyline-tower-1.jpg";
+import skylineTower2 from "./assets/skyline-tower-2.jpg";
+import skylineTower3 from "./assets/skyline-tower-3.jpg";
+import skylineTower4 from "./assets/skyline-tower-4.jpg";
+import peninsulaResidences from "./assets/peninsula-residences.jpg";
+import pampangaCommercialLot from "./assets/pampanga-commercial-lot.jpg";
+import eastwoodGrandLofts2 from "./assets/eastwood-grand-lofts-2.jpg";
+import caviteBeachfrontLot from "./assets/cavite-beachfront-lot.jpg";
+import serenaCove1 from "./assets/serena-cove-1.jpg";
+import serenaCove2 from "./assets/serena-cove-2.jpg";
+import tagaytayRidgeLot from "./assets/tagaytay-ridge-lot.png";
+import nuvaliGreenRise from "./assets/nuvali-green-rise.jpg";
+import cebuStudioLoft2 from "./assets/cebu-studio-loft-2.jpg";
+
 export type PropertyStatus = "For Sale" | "Pre-Selling" | "Reserved" | "Sold" | "Under Negotiation";
 export type PropertyType = "House" | "Condo" | "House & Lot" | "Lot" | "Commercial";
 
@@ -17,6 +33,8 @@ export interface Property {
   amenities: string[];
   agent: { name: string; phone: string; agency: string; avatar: string };
   description: string;
+  lat: number;
+  lng: number;
   isNewDevelopment?: boolean;
   completionDate?: string;
 }
@@ -38,7 +56,7 @@ export const AGENTS: Agent[] = [
   {
     id: "a1", name: "Maria Santos", title: "Senior Property Consultant",
     agency: "AEY Prime Escapes", phone: PHONE, email: "m.santos@aeyprime.ph",
-    avatar: "https://images.unsplash.com/photo-1494790108755-2616b612b786?w=200&h=200&fit=crop&auto=format",
+    avatar: mariaSantosAvatar,
     bio: "Maria has been matching families with their dream homes across the South since 2012. Specializing in Alabang Hills and Filinvest communities, she brings unmatched local market insight and a client-first philosophy.",
   },
   {
@@ -78,6 +96,7 @@ export const PROPERTIES: Property[] = [
   {
     id: "p1", title: "The Caldwell Residence",
     address: "24 Wisteria Lane, Alabang Hills Village", city: "Muntinlupa, Metro Manila",
+    lat: 14.4265, lng: 121.0258,
     price: 28500000, status: "For Sale", type: "House", beds: 5, baths: 4, lotArea: 420, floorArea: 380,
     images: [
       "https://images.unsplash.com/photo-1613490493576-7fde63acd811?w=1200&h=800&fit=crop&auto=format",
@@ -91,11 +110,13 @@ export const PROPERTIES: Property[] = [
   {
     id: "p2", title: "Skyline Tower Unit 38B",
     address: "38/F Skyline Tower, Kalayaan Ave", city: "Makati, Metro Manila",
+    lat: 14.5653, lng: 121.0286,
     price: 9800000, status: "Pre-Selling", type: "Condo", beds: 2, baths: 2, lotArea: 72, floorArea: 72,
     images: [
-      "https://images.unsplash.com/photo-1722421492323-eaf9c401befe?w=1200&h=800&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?w=800&h=600&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=800&h=600&fit=crop&auto=format",
+      skylineTower1,
+      skylineTower2,
+      skylineTower3,
+      skylineTower4,
     ],
     amenities: ["Infinity Pool", "Gym", "24/7 Security", "Concierge", "Sky Lounge", "Parking"],
     agent: AGENTS[1] as any,
@@ -105,6 +126,7 @@ export const PROPERTIES: Property[] = [
   {
     id: "p3", title: "Verdana Park House & Lot",
     address: "Block 7 Lot 12, Verdana Park Subdivision", city: "Laguna, Calabarzon",
+    lat: 14.2825, lng: 121.0695,
     price: 6200000, status: "For Sale", type: "House & Lot", beds: 3, baths: 2, lotArea: 180, floorArea: 120,
     images: [
       "https://images.unsplash.com/photo-1670589953882-b94c9cb380f5?w=1200&h=800&fit=crop&auto=format",
@@ -118,12 +140,9 @@ export const PROPERTIES: Property[] = [
   {
     id: "p4", title: "Tagaytay Ridge Lot 44",
     address: "Lot 44, Tagaytay Ridge Estates", city: "Tagaytay, Cavite",
+    lat: 14.1153, lng: 120.9621,
     price: 4750000, status: "For Sale", type: "Lot", beds: null, baths: null, lotArea: 300, floorArea: null,
-    images: [
-      "https://images.unsplash.com/photo-1628012209120-d9db7abf7eab?w=1200&h=800&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1416331108676-a22ccb276e35?w=800&h=600&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&h=600&fit=crop&auto=format",
-    ],
+    images: [tagaytayRidgeLot],
     amenities: ["Clean Title", "Ridge View", "Road Frontage", "Gated Community"],
     agent: AGENTS[3] as any,
     description: "A rare 300 sqm ridge lot with panoramic views of Taal Lake and Volcano. Clean title, road-fronting, and ready for your dream home design. One of only 8 remaining lots in this exclusive gated estate.",
@@ -131,6 +150,7 @@ export const PROPERTIES: Property[] = [
   {
     id: "p5", title: "BGC Commerce Center Unit 5A",
     address: "5/F Commerce Center, 26th St. cor 5th Ave", city: "Bonifacio Global City, Taguig",
+    lat: 14.5504, lng: 121.0471,
     price: 42000000, status: "For Sale", type: "Commercial", beds: null, baths: 2, lotArea: 210, floorArea: 210,
     images: [
       "https://images.unsplash.com/photo-1679364297777-1db77b6199be?w=1200&h=800&fit=crop&auto=format",
@@ -144,11 +164,11 @@ export const PROPERTIES: Property[] = [
   {
     id: "p6", title: "Serena Cove Unit 12C",
     address: "12/F Serena Cove Residences, Roxas Blvd", city: "Pasay, Metro Manila",
+    lat: 14.5396, lng: 120.9882,
     price: 7350000, status: "Reserved", type: "Condo", beds: 1, baths: 1, lotArea: 48, floorArea: 48,
     images: [
-      "https://images.unsplash.com/photo-1706855203772-c249b75fe016?w=1200&h=800&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1493809842364-78817add7ffb?w=800&h=600&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1507652313519-d4e9174996dd?w=800&h=600&fit=crop&auto=format",
+      serenaCove1,
+      serenaCove2,
     ],
     amenities: ["Bay View", "Gym", "Swimming Pool", "Concierge", "Parking"],
     agent: AGENTS[5] as any,
@@ -157,9 +177,10 @@ export const PROPERTIES: Property[] = [
   {
     id: "p7", title: "Nuvali Green Rise Tower A",
     address: "Tower A, Nuvali Green Rise, Sta. Rosa", city: "Sta. Rosa, Laguna",
+    lat: 14.2369, lng: 121.0573,
     price: 5400000, status: "Pre-Selling", type: "Condo", beds: 1, baths: 1, lotArea: 36, floorArea: 36,
     images: [
-      "https://images.unsplash.com/photo-1721815693498-cc28507c0ba2?w=1200&h=800&fit=crop&auto=format",
+      nuvaliGreenRise,
       "https://images.unsplash.com/photo-1502005229762-cf1b2da7c5d6?w=800&h=600&fit=crop&auto=format",
       "https://images.unsplash.com/photo-1552321554-5fefe8c9ef14?w=800&h=600&fit=crop&auto=format",
     ],
@@ -171,9 +192,10 @@ export const PROPERTIES: Property[] = [
   {
     id: "p8", title: "Eastwood Grand Lofts Ph. 2",
     address: "Eastwood Grand Lofts, Eastwood City", city: "Quezon City, Metro Manila",
+    lat: 14.6091, lng: 121.0794,
     price: 18900000, status: "Pre-Selling", type: "Condo", beds: 3, baths: 3, lotArea: 145, floorArea: 145,
     images: [
-      "https://images.unsplash.com/photo-1670589953882-b94c9cb380f5?w=1200&h=800&fit=crop&auto=format",
+      eastwoodGrandLofts2,
       "https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?w=800&h=600&fit=crop&auto=format",
       "https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=800&h=600&fit=crop&auto=format",
     ],
@@ -186,9 +208,10 @@ export const PROPERTIES: Property[] = [
   {
     id: "p9", title: "Hacienda Verde Farm Estate",
     address: "Km 52, Sta. Cruz, Laguna", city: "Sta. Cruz, Laguna",
+    lat: 14.2814, lng: 121.4161,
     price: 8900000, status: "For Sale", type: "House & Lot", beds: 4, baths: 3, lotArea: 1200, floorArea: 220,
     images: [
-      "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=1200&h=800&fit=crop&auto=format",
+      haciendaVerdeExterior,
       "https://images.unsplash.com/photo-1618221195710-dd6b41faaea6?w=800&h=600&fit=crop&auto=format",
       "https://images.unsplash.com/photo-1600566752355-35792bedcfea?w=800&h=600&fit=crop&auto=format",
     ],
@@ -199,9 +222,10 @@ export const PROPERTIES: Property[] = [
   {
     id: "p10", title: "The Peninsula Residences 7A",
     address: "7/F Peninsula Tower, Bay City", city: "Paranaque, Metro Manila",
+    lat: 14.5256, lng: 120.9822,
     price: 14200000, status: "For Sale", type: "Condo", beds: 2, baths: 2, lotArea: 98, floorArea: 98,
     images: [
-      "https://images.unsplash.com/photo-1706855203772-c249b75fe016?w=1200&h=800&fit=crop&auto=format",
+      peninsulaResidences,
       "https://images.unsplash.com/photo-1560448204-e02f11c3d0e2?w=800&h=600&fit=crop&auto=format",
       "https://images.unsplash.com/photo-1507652313519-d4e9174996dd?w=800&h=600&fit=crop&auto=format",
     ],
@@ -212,12 +236,9 @@ export const PROPERTIES: Property[] = [
   {
     id: "p11", title: "Cavite Beachfront Lot",
     address: "Lot 3, Sunrise Cove Estates, Naic", city: "Naic, Cavite",
+    lat: 14.3204, lng: 120.7644,
     price: 3200000, status: "For Sale", type: "Lot", beds: null, baths: null, lotArea: 240, floorArea: null,
-    images: [
-      "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=1200&h=800&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1416331108676-a22ccb276e35?w=800&h=600&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&h=600&fit=crop&auto=format",
-    ],
+    images: [caviteBeachfrontLot],
     amenities: ["Beach Front", "Clean Title", "Road Frontage", "Gated Community"],
     agent: AGENTS[3] as any,
     description: "A rare 240 sqm beachfront lot inside a secured subdivision. White sand shoreline, gentle waves, and a two-hour drive from Metro Manila. Ideal for a rest house or boutique resort development.",
@@ -225,6 +246,7 @@ export const PROPERTIES: Property[] = [
   {
     id: "p12", title: "Mandaluyong Flex Office Suite",
     address: "12/F The Edgewater Center, Shaw Blvd", city: "Mandaluyong, Metro Manila",
+    lat: 14.5819, lng: 121.0457,
     price: 19500000, status: "For Sale", type: "Commercial", beds: null, baths: 2, lotArea: 160, floorArea: 160,
     images: [
       "https://images.unsplash.com/photo-1497366216548-37526070297c?w=1200&h=800&fit=crop&auto=format",
@@ -238,6 +260,7 @@ export const PROPERTIES: Property[] = [
   {
     id: "p13", title: "Antipolo Hills Townhouse",
     address: "Block 4 Lot 8, Marigold Hills", city: "Antipolo, Rizal",
+    lat: 14.5863, lng: 121.1762,
     price: 4100000, status: "Pre-Selling", type: "House & Lot", beds: 3, baths: 2, lotArea: 80, floorArea: 100,
     images: [
       "https://images.unsplash.com/photo-1570129477492-45c003edd2be?w=1200&h=800&fit=crop&auto=format",
@@ -252,11 +275,11 @@ export const PROPERTIES: Property[] = [
   {
     id: "p14", title: "Cebu IT Park Studio Loft",
     address: "14/F Skyrise 4B, Archbishop Reyes Ave", city: "Cebu City, Cebu",
+    lat: 10.3292, lng: 123.9056,
     price: 4850000, status: "For Sale", type: "Condo", beds: 1, baths: 1, lotArea: 38, floorArea: 38,
     images: [
       "https://images.unsplash.com/photo-1721815693498-cc28507c0ba2?w=1200&h=800&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1493809842364-78817add7ffb?w=800&h=600&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1584622650111-993a426fbf0a?w=800&h=600&fit=crop&auto=format",
+      cebuStudioLoft2,
     ],
     amenities: ["City View", "Gym", "Swimming Pool", "24/7 Security", "Concierge"],
     agent: AGENTS[1] as any,
@@ -265,6 +288,7 @@ export const PROPERTIES: Property[] = [
   {
     id: "p15", title: "Filinvest Alabang Corner House",
     address: "35 Acacia Ave, Filinvest Alabang", city: "Muntinlupa, Metro Manila",
+    lat: 14.4193, lng: 121.0419,
     price: 18000000, status: "For Sale", type: "House", beds: 4, baths: 3, lotArea: 280, floorArea: 260,
     images: [
       "https://images.unsplash.com/photo-1605276374104-dee2a0ed3cd6?w=1200&h=800&fit=crop&auto=format",
@@ -278,12 +302,9 @@ export const PROPERTIES: Property[] = [
   {
     id: "p16", title: "Pampanga Commercial Lot",
     address: "MacArthur Highway, Dau", city: "Mabalacat, Pampanga",
+    lat: 15.1745, lng: 120.5877,
     price: 11500000, status: "For Sale", type: "Lot", beds: null, baths: null, lotArea: 800, floorArea: null,
-    images: [
-      "https://images.unsplash.com/photo-1628012209120-d9db7abf7eab?w=1200&h=800&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1511884642898-4c92249e20b6?w=800&h=600&fit=crop&auto=format",
-      "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&h=600&fit=crop&auto=format",
-    ],
+    images: [pampangaCommercialLot],
     amenities: ["Highway Frontage", "Clean Title", "Flood-Free", "Commercial Zone"],
     agent: AGENTS[3] as any,
     description: "An 800 sqm highway-fronting commercial lot along MacArthur Highway in Dau, Pampanga — one of Luzon's fastest-growing commercial corridors. Zoned commercial, no easement issues, clean title.",

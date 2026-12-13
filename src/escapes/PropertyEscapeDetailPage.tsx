@@ -1,134 +1,365 @@
 import React, { useEffect, useRef, useState } from "react";
-import { formatPriceFull, monthlyMortgage, type Property } from "../data";
+import { AGENTS, formatPriceFull, monthlyMortgage, type Property } from "../data";
 import { supabase } from "../lib/supabase";
+import { apiRequest, fileToBase64 } from "../lib/api";
 import { Ic, Logo, StatusBadge } from "./common";
+import UnitPlan from "./UnitPlan";
+import PropertyLocationMap from "./PropertyLocationMap";
+import ScheduleViewingModal from "./ScheduleViewingModal";
+import FullScreenChatWorkspace from "./FullScreenChatWorkspace";
 
 type ReservationRecord = {
   id: string;
   property: Property;
-  plan: "reservation" | "downpayment";
+  plan: "reservation" | "downpayment" | "cash";
   mop: string;
   buyerName: string;
   buyerEmail: string;
   buyerPhone: string;
   dateCreated: string;
-  status: "Active" | "Pending Payment" | "For Review" | "Completed";
+  status: "Active" | "Pending Payment" | "For Review" | "Completed" | "Expired" | "Cancelled";
   amtPaid: number;
   loanYears?: number;
   downPct?: number;
+  deadline?: string;
+  rejectionReason?: string;
 };
 
-function ReservationModal({ property, onClose, onReserved, onReservationFinished }: {
+type ComputationSettings = {
+  label: string;
+  reservation_fee: number;
+  reservation_hold_hours: number;
+  default_down_pct: number;
+  interest_rate_pct: number;
+  cash_discount_pct: number;
+  promo_discount_pct: number;
+  tax_and_fees_pct: number;
+  installment_terms_years: number[];
+  bank_transfer_instructions: string;
+  ewallet_instructions: string;
+};
+
+const FALLBACK_SETTINGS: ComputationSettings = {
+  label: "Sample Standard Rates (Configurable)",
+  reservation_fee: 50000,
+  reservation_hold_hours: 48,
+  default_down_pct: 20,
+  interest_rate_pct: 6.5,
+  cash_discount_pct: 8,
+  promo_discount_pct: 0,
+  tax_and_fees_pct: 3.5,
+  installment_terms_years: [5, 10, 15, 20, 25],
+  bank_transfer_instructions: "BDO Account: 0012-3456-7890 (AEY Prime Escapes Realty Corp.) | BPI: 1234-5678-90",
+  ewallet_instructions: "GCash / Maya: 0970-876-9224 (AEY Prime Escapes)",
+};
+
+function ReservationModal({ property, currentUser, onClose, onReserved, onReservationFinished }: {
   property: Property;
+  currentUser?: { name: string; email: string; phone?: string } | null;
   onClose: () => void;
   onReserved?: (rec: ReservationRecord) => void;
   onReservationFinished?: () => void;
 }) {
   const [step, setStep] = useState(1);
-  const [plan, setPlan] = useState<"reservation" | "downpayment" | null>(null);
+  const [viewingDate, setViewingDate] = useState(new Date().toISOString().slice(0, 10));
+  const [viewingSlot, setViewingSlot] = useState("");
+  const [viewingType, setViewingType] = useState<"site_visit" | "online_meeting">("site_visit");
+  const [bookedSlots, setBookedSlots] = useState<string[]>([]);
+  const [loadingSlots, setLoadingSlots] = useState(false);
+  const [settings, setSettings] = useState<ComputationSettings>(FALLBACK_SETTINGS);
+  const [plan, setPlan] = useState<"reservation" | "downpayment" | "cash">("reservation");
   const [loanYears, setLoanYears] = useState(20);
   const [downPct, setDownPct] = useState(20);
-  const [mop, setMop] = useState("");
-  const [form, setForm] = useState({ name: "", email: "", phone: "", contact: "Email", idFile: "" });
-  const [reservationId] = useState(`AEY-${Date.now().toString(36).toUpperCase()}`);
-  const price = property.price;
-  const reservationFee = 50000;
-  const downPaymentAmt = Math.round(price * downPct / 100);
-  const loanAmt = price - downPaymentAmt;
-  const r = 0.065 / 12;
-  const nMonths = loanYears * 12;
-  const monthly = Math.round((loanAmt * r * Math.pow(1 + r, nMonths)) / (Math.pow(1 + r, nMonths) - 1));
-  const totalPaid = monthly * nMonths + downPaymentAmt;
-  const totalInterest = totalPaid - price;
-  const amtDueToday = plan === "downpayment" ? downPaymentAmt : reservationFee;
-  const stepLabel = ["Choose a Plan", "Buyer Information", "Mode of Payment", "Payment Receipt"];
-  const canProceed = step !== 3 || (!!mop && !!plan);
+  const [mop, setMop] = useState<"gcash" | "bank" | "">("");
+  const [form, setForm] = useState({
+    name: currentUser?.name || "",
+    email: currentUser?.email || "",
+    phone: currentUser?.phone || "",
+    contact: "Email",
+  });
+  const [idFile, setIdFile] = useState<File | null>(null);
+  const [proofFile, setProofFile] = useState<File | null>(null);
+  const [referenceNo, setReferenceNo] = useState("");
+  const [createdRes, setCreatedRes] = useState<{ id: string; deadline: string; amount_due: number } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
-  const PAYMENT_MODES = [
-    { id: "gcash", label: "GCash / Maya", desc: "Scan QR or send to 09708769224" },
-    { id: "bank", label: "Bank Transfer (InstaPay)", desc: "BDO · BPI · UnionBank supported" },
-    { id: "card", label: "Credit / Debit Card", desc: "Visa, Mastercard, JCB" },
-    { id: "cash", label: "Cash / Over the Counter", desc: "Visit our office to pay directly" },
-  ];
+  useEffect(() => {
+    let active = true;
+    void apiRequest<{ settings: ComputationSettings }>("/api/computation-settings")
+      .then((res) => {
+        if (!active || !res.settings) return;
+        setSettings(res.settings);
+        setDownPct(res.settings.default_down_pct || 20);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
+
+  const price = property.price;
+  const reservationFee = settings.reservation_fee;
+  const discountPct = plan === "cash" ? settings.cash_discount_pct : settings.promo_discount_pct;
+  const discountAmt = Math.round((price * discountPct) / 100);
+  const taxesAndFees = Math.round((price * settings.tax_and_fees_pct) / 100);
+  const totalContractPrice = price - discountAmt + taxesAndFees;
+  const downPaymentAmt = plan === "cash" ? totalContractPrice : Math.round((totalContractPrice * downPct) / 100);
+  const remainingBalance = plan === "cash" ? 0 : Math.max(0, totalContractPrice - downPaymentAmt - reservationFee);
+  const r = (settings.interest_rate_pct / 100) / 12;
+  const nMonths = loanYears * 12;
+  const monthly = remainingBalance > 0
+    ? r > 0
+      ? Math.round((remainingBalance * r * Math.pow(1 + r, nMonths)) / (Math.pow(1 + r, nMonths) - 1))
+      : Math.round(remainingBalance / nMonths)
+    : 0;
+  const amtDueToday = plan === "cash" ? totalContractPrice : plan === "downpayment" ? downPaymentAmt : reservationFee;
+  const stepLabel = ["Schedule Viewing", "Sample Computation & Plan", "Buyer Info & Valid ID", "Payment & Proof Upload", "Hold & Review Status"];
+
+  const agentId = (property.agent as { id?: string })?.id || AGENTS.find((a) => a.name === property.agent.name)?.id || "a1";
+  const VIEWING_SLOTS = ["9:00 AM", "10:30 AM", "1:00 PM", "2:00 PM", "3:30 PM", "5:00 PM"];
+  const today = new Date().toISOString().slice(0, 10);
+
+  useEffect(() => {
+    let active = true;
+    if (!viewingDate) return;
+    setLoadingSlots(true);
+    void apiRequest<{ bookedSlots: string[] }>(
+      `/api/viewings/booked-slots?agentId=${encodeURIComponent(agentId)}&date=${encodeURIComponent(viewingDate)}`
+    )
+      .then((res) => {
+        if (!active) return;
+        setBookedSlots(res.bookedSlots || []);
+        if (viewingSlot && res.bookedSlots?.includes(viewingSlot)) setViewingSlot("");
+      })
+      .catch(() => { if (active) setBookedSlots([]); })
+      .finally(() => { if (active) setLoadingSlots(false); });
+    return () => { active = false; };
+  }, [agentId, viewingDate]);
+
+  const handleStepContinue = async () => {
+    setError("");
+    if (step === 1) {
+      if (!viewingDate || !viewingSlot) {
+        setError("Please select a viewing date and time slot before continuing.");
+        return;
+      }
+      setStep(2);
+      return;
+    }
+
+    if (step === 2) {
+      setStep(3);
+      return;
+    }
+
+    if (step === 3) {
+      if (!form.name.trim() || !form.email.trim() || !form.phone.trim()) {
+        setError("Please enter your full name, email, and phone number.");
+        return;
+      }
+      if (!idFile) {
+        setError("Please upload a valid government ID.");
+        return;
+      }
+      if (createdRes) {
+        setStep(4);
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const b64 = await fileToBase64(idFile);
+        const res = await apiRequest<{ reservation: { id: string; deadline: string; amount_due: number } }>("/api/reservations", {
+          method: "POST",
+          body: JSON.stringify({
+            propertyId: property.id,
+            agentId,
+            viewingDate,
+            viewingTime: viewingSlot,
+            viewingType,
+            plan,
+            downPct,
+            loanYears,
+            buyerName: form.name.trim(),
+            buyerEmail: form.email.trim(),
+            buyerPhone: form.phone.trim(),
+            preferredContact: form.contact,
+            contractPrice: totalContractPrice,
+            idFile: { name: idFile.name, type: idFile.type, base64: b64 },
+            computation: {
+              downPayment: downPaymentAmt,
+              loanAmount: remainingBalance,
+              monthlyAmortization: monthly,
+              totalInterest: Math.max(0, monthly * nMonths - remainingBalance),
+              totalPayable: downPaymentAmt + reservationFee + monthly * nMonths,
+            },
+          }),
+        });
+        setCreatedRes(res.reservation);
+        onReserved?.({
+          id: res.reservation.id,
+          property,
+          plan,
+          mop: "",
+          buyerName: form.name.trim(),
+          buyerEmail: form.email.trim(),
+          buyerPhone: form.phone.trim(),
+          dateCreated: new Date().toLocaleDateString("en-PH", { year: "numeric", month: "short", day: "numeric" }),
+          status: "Pending Payment",
+          amtPaid: 0,
+          loanYears,
+          downPct,
+          deadline: res.reservation.deadline,
+        });
+        setStep(4);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unable to create reservation hold.");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (step === 4) {
+      if (!createdRes) return;
+      if (!mop || !referenceNo.trim() || !proofFile) {
+        setError("Select a payment method, enter the reference number, and upload proof of payment.");
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const b64 = await fileToBase64(proofFile);
+        await apiRequest("/api/payments", {
+          method: "POST",
+          body: JSON.stringify({
+            reservationId: createdRes.id,
+            method: mop,
+            reference: referenceNo.trim(),
+            amount: createdRes.amount_due || amtDueToday,
+            proofFile: { name: proofFile.name, type: proofFile.type, base64: b64 },
+          }),
+        });
+        setStep(5);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Unable to submit payment proof.");
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (step === 5) {
+      onClose();
+      onReservationFinished?.();
+    }
+  };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="absolute inset-0 bg-navy/50 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-lg bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[92vh] flex flex-col">
-        <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100">
+    <div className="fixed inset-0 z-50 bg-offwhite flex flex-col">
+      <div className="bg-white border-b border-slate-200 px-4 sm:px-8 py-4 flex items-center justify-between gap-4 flex-shrink-0">
+        <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-4">
           <div>
-            <div className="flex gap-1 mb-1">
-              {Array.from({ length: 4 }).map((_, i) => (
-                <div key={i} className={`h-1 rounded-full transition-all ${i < step ? "bg-emerald" : "bg-slate-200"} ${i === step - 1 ? "w-6" : "w-3"}`} />
+            <div className="flex gap-1.5 mb-1.5">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className={`h-1.5 rounded-full transition-all ${i < step ? "bg-emerald" : "bg-slate-200"} ${i === step - 1 ? "w-8" : "w-4"}`} />
               ))}
             </div>
-            <p className="text-xs text-slate-500 mt-1">Step {step} of 4 — {stepLabel[step - 1]}</p>
+            <p className="text-xs text-slate-500">
+              Step {step} of 5 — <strong className="text-navy">{stepLabel[step - 1]}</strong> · {property.title}
+            </p>
           </div>
-          <button onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors"><Ic.X /></button>
+          <button onClick={onClose} aria-label="Close" className="w-9 h-9 rounded-xl bg-slate-100 flex items-center justify-center text-slate-600 hover:bg-slate-200 transition-colors flex-shrink-0"><Ic.X /></button>
         </div>
+      </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5">
+      <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 sm:py-10">
+        <div className="max-w-3xl mx-auto w-full bg-white rounded-3xl border border-slate-200/80 p-5 sm:p-8 shadow-sm">
           {step === 1 && (
             <div className="space-y-4">
               <div>
-                <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Reserve This Property</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Choose how you want to secure this unit today.</p>
+                <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Schedule Viewing First</h2>
+                <p className="text-xs text-slate-500 mt-0.5">Pick your preferred viewing date, time, and meeting type with {property.agent.name}.</p>
               </div>
-              <div className="rounded-2xl border border-slate-100 overflow-hidden flex gap-3 p-3">
-                <img src={property.images[0]} alt={property.title} className="w-20 h-20 rounded-xl object-cover flex-shrink-0 bg-slate-200" />
-                <div className="min-w-0">
-                  <p className="font-bold text-navy text-sm">{property.title}</p>
-                  <p className="text-[11px] text-slate-500 mt-0.5 truncate">{property.city}</p>
-                  <p className="text-base font-bold mt-1" style={{ color: "#D4A373" }}>{formatPriceFull(price)}</p>
+              <div>
+                <label className="text-xs font-semibold text-navy block mb-1.5">Viewing Type</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {([["site_visit", "Site Visit"], ["online_meeting", "Online Meeting"]] as const).map(([val, label]) => (
+                    <button key={val} type="button" onClick={() => setViewingType(val)}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-colors ${viewingType === val ? "bg-navy text-white border-navy" : "bg-white text-slate-600 border-slate-200 hover:border-navy"}`}>
+                      {label}
+                    </button>
+                  ))}
                 </div>
               </div>
+              <div>
+                <label className="text-xs font-semibold text-navy block mb-1.5">Preferred Date</label>
+                <input type="date" min={today} value={viewingDate} onChange={(e) => setViewingDate(e.target.value)}
+                  className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald" />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-semibold text-navy">Time Slot</label>
+                  {loadingSlots && <span className="text-[11px] text-slate-400">Checking availability…</span>}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {VIEWING_SLOTS.map((slot) => {
+                    const booked = bookedSlots.includes(slot);
+                    return (
+                      <button key={slot} type="button" disabled={booked} onClick={() => setViewingSlot(slot)}
+                        className={`py-2 px-2 rounded-xl text-xs font-semibold border transition-colors ${booked ? "bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed line-through" : viewingSlot === slot ? "bg-emerald text-white border-emerald" : "bg-white text-navy border-slate-200 hover:border-navy"}`}>
+                        {slot}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
-              <div className="space-y-3">
-                <button onClick={() => setPlan("reservation")}
-                  className={`w-full text-left p-4 rounded-2xl border-2 transition-all ${plan === "reservation" ? "border-navy bg-slate-50" : "border-slate-200 hover:border-slate-300"}`}>
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <p className="font-bold text-navy text-sm">Reservation Fee Only</p>
-                      <p className="text-xs text-slate-500 mt-0.5">Lock the property for 30 days with a refundable fee</p>
-                    </div>
-                    {plan === "reservation" && <span className="text-emerald"><Ic.Check /></span>}
-                  </div>
-                  <p className="text-xl font-bold text-navy mt-2">{formatPriceFull(reservationFee)}</p>
-                  <p className="text-[11px] text-slate-400">Due today · Fully refundable within 7 days</p>
-                </button>
+          {step === 2 && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Reserve This Property</h2>
+                  <p className="text-xs text-slate-500 mt-0.5">Review sample computation & select payment term.</p>
+                </div>
+                <span className="text-[10px] font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald border border-emerald/30 whitespace-nowrap">
+                  Sample Rates
+                </span>
+              </div>
 
-                <button onClick={() => setPlan("downpayment")}
-                  className={`w-full text-left p-4 rounded-2xl border-2 transition-all ${plan === "downpayment" ? "border-navy bg-slate-50" : "border-slate-200 hover:border-slate-300"}`}>
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <p className="font-bold text-navy text-sm">Down Payment</p>
-                      <p className="text-xs text-slate-500 mt-0.5">Secure ownership — balance financed via bank loan</p>
-                    </div>
-                    {plan === "downpayment" && <span className="text-emerald"><Ic.Check /></span>}
-                  </div>
-                  <p className="text-xl font-bold text-navy mt-2">{formatPriceFull(downPaymentAmt)}</p>
-                  <p className="text-[11px] text-slate-400">Due today ({downPct}% of total) · ₱{monthly.toLocaleString("en-PH")}/mo for {loanYears} yrs</p>
-                </button>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  ["reservation", "Reservation Fee"],
+                  ["downpayment", "Installment"],
+                  ["cash", `Spot Cash (${settings.cash_discount_pct}% Off)`],
+                ] as const).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setPlan(k)}
+                    className={`p-2.5 rounded-xl border text-xs font-semibold transition-all text-center ${
+                      plan === k ? "border-navy bg-navy text-white" : "border-slate-200 bg-white text-navy hover:border-navy"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
               {plan === "downpayment" && (
-                <div className="bg-slate-50 rounded-2xl p-4 space-y-4 border border-slate-200">
-                  <p className="text-xs font-bold text-navy uppercase tracking-widest">Loan Calculator</p>
+                <div className="bg-slate-50 rounded-2xl p-3.5 space-y-3 border border-slate-200">
                   <div>
-                    <div className="flex justify-between items-center mb-1.5">
-                      <label className="text-xs font-semibold text-navy">Down Payment</label>
-                      <span className="text-sm font-bold text-navy">{downPct}% — {formatPriceFull(downPaymentAmt)}</span>
+                    <div className="flex justify-between items-center mb-1">
+                      <label className="text-xs font-semibold text-navy">Down Payment ({downPct}%)</label>
+                      <span className="text-xs font-bold text-navy">{formatPriceFull(downPaymentAmt)}</span>
                     </div>
-                    <input type="range" min={10} max={50} step={5} value={downPct} onChange={(e) => setDownPct(Number(e.target.value))}
-                      className="w-full accent-navy h-1.5 rounded-full" />
-                    <div className="flex justify-between text-[10px] text-slate-400 mt-0.5"><span>10%</span><span>50%</span></div>
+                    <input type="range" min={10} max={50} step={5} value={downPct} onChange={(e) => setDownPct(Number(e.target.value))} className="w-full accent-navy h-1.5 rounded-full" />
                   </div>
                   <div>
-                    <label className="text-xs font-semibold text-navy block mb-2">Loan Term</label>
+                    <label className="text-xs font-semibold text-navy block mb-1.5">Installment Term</label>
                     <div className="grid grid-cols-5 gap-1.5">
-                      {[5, 10, 15, 20, 25].map((y) => (
-                        <button key={y} onClick={() => setLoanYears(y)}
-                          className={`py-2 rounded-xl text-xs font-bold transition-colors ${loanYears === y ? "bg-navy text-white" : "bg-white border border-slate-200 text-navy hover:border-navy"}`}>
+                      {(settings.installment_terms_years || [5, 10, 15, 20, 25]).map((y) => (
+                        <button key={y} type="button" onClick={() => setLoanYears(y)}
+                          className={`py-1.5 rounded-lg text-xs font-bold transition-colors ${loanYears === y ? "bg-navy text-white" : "bg-white border border-slate-200 text-navy"}`}>
                           {y}yr
                         </button>
                       ))}
@@ -136,116 +367,144 @@ function ReservationModal({ property, onClose, onReserved, onReservationFinished
                   </div>
                 </div>
               )}
-            </div>
-          )}
 
-          {step === 2 && (
-            <div className="space-y-4">
-              <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Buyer Information</h2>
-              {([['Full Name', 'name', 'text', 'Juan dela Cruz'], ['Email Address', 'email', 'email', 'juan@email.com'], ['Phone Number', 'phone', 'tel', '+63 9XX XXX XXXX']] as const).map(([label, key, type, ph]) => (
-                <div key={key}>
-                  <label className="text-xs font-semibold text-navy block mb-1.5">{label}</label>
-                  <input type={type} value={form[key as keyof typeof form] as string} onChange={(e) => setForm({ ...form, [key]: e.target.value })} placeholder={ph}
-                    className="w-full border border-slate-200 rounded-xl px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-emerald transition" />
+              {/* Sample Computation Breakdown */}
+              <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-2 text-xs">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Sample Computation ({settings.label})</p>
+                <div className="flex justify-between"><span className="text-slate-600">List Price</span><span className="font-semibold text-navy">{formatPriceFull(price)}</span></div>
+                <div className="flex justify-between"><span className="text-slate-600">Discount ({discountPct}%)</span><span className="font-semibold text-emerald-700">−{formatPriceFull(discountAmt)}</span></div>
+                <div className="flex justify-between"><span className="text-slate-600">Estimated Taxes & Fees ({settings.tax_and_fees_pct}%)</span><span className="font-semibold text-navy">{formatPriceFull(taxesAndFees)}</span></div>
+                <div className="flex justify-between border-t border-slate-200 pt-2"><span className="font-semibold text-navy">Total Contract Price</span><span className="font-bold text-navy">{formatPriceFull(totalContractPrice)}</span></div>
+                <div className="flex justify-between"><span className="text-slate-600">Reservation Fee</span><span className="font-semibold text-navy">{formatPriceFull(reservationFee)}</span></div>
+                {plan !== "cash" && (
+                  <>
+                    <div className="flex justify-between"><span className="text-slate-600">Down Payment ({downPct}%)</span><span className="font-semibold text-navy">{formatPriceFull(downPaymentAmt)}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-600">Remaining Balance</span><span className="font-semibold text-navy">{formatPriceFull(remainingBalance)}</span></div>
+                    <div className="flex justify-between"><span className="text-slate-600">Monthly Amortization ({loanYears} yrs @ {settings.interest_rate_pct}%)</span><span className="font-bold text-emerald">{formatPriceFull(monthly)}/mo</span></div>
+                  </>
+                )}
+                <div className="flex justify-between border-t border-slate-200 pt-2">
+                  <span className="font-bold text-navy">Due to Hold ({settings.reservation_hold_hours}h deadline)</span>
+                  <span className="font-extrabold text-emerald">{formatPriceFull(amtDueToday)}</span>
                 </div>
-              ))}
+              </div>
             </div>
           )}
 
           {step === 3 && (
             <div className="space-y-4">
+              <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Buyer Info & Valid ID</h2>
+              {([["Full Name", "name", "text", "Juan dela Cruz"], ["Email Address", "email", "email", "juan@email.com"], ["Phone Number", "phone", "tel", "+63 9XX XXX XXXX"]] as const).map(([label, key, type, ph]) => (
+                <div key={key}>
+                  <label className="text-xs font-semibold text-navy block mb-1.5">{label}</label>
+                  <input type={type} value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} placeholder={ph}
+                    className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald transition" />
+                </div>
+              ))}
               <div>
-                <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Mode of Payment</h2>
-                <p className="text-xs text-slate-500 mt-0.5">Select how you will pay <strong className="text-navy">{formatPriceFull(amtDueToday)}</strong> today.</p>
-              </div>
-              <div className="space-y-2.5">
-                {[
-                  { id: "gcash", label: "GCash / Maya", desc: "Scan QR or send to 09708769224" },
-                  { id: "bank", label: "Bank Transfer (InstaPay)", desc: "BDO · BPI · UnionBank supported" },
-                  { id: "card", label: "Credit / Debit Card", desc: "Visa, Mastercard, JCB" },
-                  { id: "cash", label: "Cash / Over the Counter", desc: "Visit our office to pay directly" },
-                ].map(({ id, label, desc }) => (
-                  <button key={id} onClick={() => setMop(id)}
-                    className={`w-full text-left p-4 rounded-2xl border-2 transition-all flex items-center gap-3 ${mop === id ? "border-navy bg-slate-50" : "border-slate-200 hover:border-slate-300"}`}>
-                    <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${mop === id ? "border-navy" : "border-slate-300"}`}>
-                      {mop === id && <div className="w-2.5 h-2.5 rounded-full bg-navy" />}
-                    </div>
-                    <div>
-                      <p className="font-semibold text-navy text-sm">{label}</p>
-                      <p className="text-xs text-slate-500 mt-0.5">{desc}</p>
-                    </div>
-                  </button>
-                ))}
+                <label className="text-xs font-semibold text-navy block mb-1.5">Valid Government ID (Private Storage · JPG/PNG/PDF, max 5MB)</label>
+                <label className="flex items-center justify-between gap-3 border-2 border-dashed border-slate-200 rounded-xl px-4 py-3 cursor-pointer hover:border-emerald transition-colors">
+                  <span className="text-xs text-slate-600 truncate">{idFile ? idFile.name : "Click to upload valid ID"}</span>
+                  <span className="text-xs font-semibold text-emerald flex-shrink-0 flex items-center gap-1"><Ic.Upload /> Choose</span>
+                  <input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" className="hidden" onChange={(e) => setIdFile(e.target.files?.[0] || null)} />
+                </label>
               </div>
             </div>
           )}
 
           {step === 4 && (
             <div className="space-y-4">
-              <div className="text-center pb-2">
-                <div className="w-16 h-16 rounded-full bg-blush-100 flex items-center justify-center mx-auto mb-3">
-                  <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#D4A373" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-                </div>
-                <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Reservation Confirmed!</h2>
+              <div>
+                <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Submit Payment Proof</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Reservation <strong>{createdRes?.id}</strong> is held until <strong>{createdRes?.deadline ? new Date(createdRes.deadline).toLocaleString("en-PH") : "48 hours"}</strong>.
+                  Amount due: <strong className="text-navy">{formatPriceFull(createdRes?.amount_due || amtDueToday)}</strong>
+                </p>
               </div>
-              <div className="border border-slate-200 rounded-2xl overflow-hidden">
-                <div className="bg-navy px-4 py-3 flex justify-between items-center">
-                  <p className="text-white text-xs font-bold uppercase tracking-wider">Official Receipt</p>
-                  <p className="text-white/60 text-[10px] font-mono">{reservationId}</p>
-                </div>
-                <div className="p-4 space-y-2.5 text-sm">
-                  <div className="flex justify-between"><span className="text-slate-500">Property</span><span className="font-semibold text-navy text-right max-w-[55%] leading-tight">{property.title}</span></div>
-                  <div className="flex justify-between"><span className="text-slate-500">Buyer</span><span className="font-semibold text-navy">{form.name || "—"}</span></div>
-                  <div className="flex justify-between"><span className="text-slate-500">Contact</span><span className="font-semibold text-navy">{form.phone || form.email || "—"}</span></div>
-                  <div className="flex justify-between"><span className="text-slate-500">Payment Plan</span><span className="font-semibold text-navy">{plan === "downpayment" ? "20% Down Payment" : "Reservation Fee"}</span></div>
-                  <div className="border-t border-slate-200 pt-2.5 space-y-1.5">
-                    <div className="flex justify-between"><span className="text-slate-500">Total Property Price</span><span className="font-semibold">{formatPriceFull(price)}</span></div>
-                    <div className="flex justify-between"><span className="text-slate-500">Amount Paid Today</span><span className="font-bold" style={{ color: "#D4A373" }}>{formatPriceFull(amtDueToday)}</span></div>
-                  </div>
-                </div>
+
+              <div className="space-y-2">
+                {([
+                  { id: "bank", label: "Bank Transfer", desc: settings.bank_transfer_instructions },
+                  { id: "gcash", label: "E-Wallet (GCash / Maya)", desc: settings.ewallet_instructions },
+                ] as const).map(({ id, label, desc }) => (
+                  <button key={id} type="button" onClick={() => setMop(id)}
+                    className={`w-full text-left p-3.5 rounded-2xl border-2 transition-all flex items-start gap-3 ${mop === id ? "border-navy bg-slate-50" : "border-slate-200 hover:border-slate-300"}`}>
+                    <div className={`w-4 h-4 mt-0.5 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${mop === id ? "border-navy" : "border-slate-300"}`}>
+                      {mop === id && <div className="w-2 h-2 rounded-full bg-navy" />}
+                    </div>
+                    <div>
+                      <p className="font-semibold text-navy text-sm">{label}</p>
+                      <p className="text-[11px] text-slate-500 mt-0.5">{desc}</p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-navy block mb-1.5">Reference Number</label>
+                <input type="text" value={referenceNo} onChange={(e) => setReferenceNo(e.target.value)} placeholder="e.g. BDO-982341 / GCash Ref"
+                  className="w-full border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-emerald" />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-navy block mb-1.5">Proof of Payment (Private Storage · JPG/PNG/PDF)</label>
+                <label className="flex items-center justify-between gap-3 border-2 border-dashed border-slate-200 rounded-xl px-4 py-3 cursor-pointer hover:border-emerald transition-colors">
+                  <span className="text-xs text-slate-600 truncate">{proofFile ? proofFile.name : "Upload receipt screenshot / slip"}</span>
+                  <span className="text-xs font-semibold text-emerald flex-shrink-0 flex items-center gap-1"><Ic.Upload /> Upload</span>
+                  <input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" className="hidden" onChange={(e) => setProofFile(e.target.files?.[0] || null)} />
+                </label>
               </div>
             </div>
           )}
-        </div>
 
-        <div className="px-6 py-4 border-t border-slate-100 flex gap-3">
-          {step > 1 && (
-            <button onClick={() => setStep((s) => s - 1)} className="px-4 py-3 rounded-xl border border-slate-200 text-navy text-sm font-semibold hover:bg-slate-50 flex items-center gap-2">
-              <Ic.ArrowLeft /> Back
+          {step === 5 && (
+            <div className="space-y-4 text-center py-4">
+              <div className="w-16 h-16 rounded-full bg-emerald-50 border border-emerald/30 text-emerald flex items-center justify-center mx-auto">
+                <Ic.Check />
+              </div>
+              <h2 className="text-xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>Payment Submitted for Verification</h2>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
+                Your reservation <strong>{createdRes?.id}</strong> is now <strong>Under Review</strong>. Once an agent verifies your proof of payment, the property will be marked <strong>Reserved</strong> and your Official PDF Receipt will be generated in <strong>My Reservations</strong>.
+              </p>
+            </div>
+          )}
+
+          {error && <p className="text-xs text-red-600 font-medium mt-4">{error}</p>}
+        </div>
+      </div>
+
+      <div className="bg-white border-t border-slate-200 px-4 sm:px-8 py-4 flex-shrink-0">
+        <div className="max-w-3xl mx-auto w-full flex gap-3">
+          {step === 1 && (
+            <button onClick={onClose} className="px-5 py-3 rounded-xl border border-slate-200 text-navy text-sm font-semibold hover:bg-slate-50">Cancel</button>
+          )}
+          {step === 2 && (
+            <button onClick={() => setStep(1)} className="px-5 py-3 rounded-xl border border-slate-200 text-navy text-sm font-semibold hover:bg-slate-50">Back</button>
+          )}
+          {step === 3 && (
+            <button onClick={() => setStep(2)} className="px-5 py-3 rounded-xl border border-slate-200 text-navy text-sm font-semibold hover:bg-slate-50">Back</button>
+          )}
+          {step === 4 && (
+            <button onClick={() => { onClose(); onReservationFinished?.(); }} className="px-5 py-3 rounded-xl border border-slate-200 text-navy text-sm font-semibold hover:bg-slate-50">
+              Pay Later
             </button>
           )}
           <button
-            onClick={() => {
-              if (step === 4) {
-                onClose();
-                onReservationFinished?.();
-                return;
-              }
-
-              if (!canProceed) return;
-              const next = step + 1;
-              setStep(next);
-              if (next === 4 && onReserved && plan) {
-                onReserved({
-                  id: reservationId,
-                  property,
-                  plan,
-                  mop,
-                  buyerName: form.name,
-                  buyerEmail: form.email,
-                  buyerPhone: form.phone,
-                  dateCreated: new Date().toLocaleDateString("en-PH", { year: "numeric", month: "short", day: "numeric" }),
-                  status: "Active",
-                  amtPaid: plan === "downpayment" ? Math.round(property.price * downPct / 100) : 50000,
-                  loanYears,
-                  downPct,
-                });
-              }
-            }}
-            disabled={!canProceed || (step === 1 && !plan)}
-            className={`flex-1 py-3 rounded-xl text-sm font-bold transition-colors ${(!canProceed || (step === 1 && !plan)) ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-emerald text-navy hover:bg-emerald-600"}`}
+            onClick={() => void handleStepContinue()}
+            disabled={submitting}
+            className={`flex-1 py-3 rounded-xl text-sm font-bold transition-colors ${submitting ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-emerald text-white hover:bg-emerald-600"}`}
           >
-            {step === 3 ? `Confirm — Pay ${formatPriceFull(amtDueToday)}` : step === 4 ? "Go to My Reservations" : "Continue"}
+            {submitting
+              ? "Processing…"
+              : step === 1
+              ? "Continue to Computation"
+              : step === 2
+              ? "Continue to Buyer Info"
+              : step === 3
+              ? "Hold Property & Continue"
+              : step === 4
+              ? "Submit Payment Proof"
+              : "Go to My Reservations"}
           </button>
         </div>
       </div>
@@ -253,230 +512,56 @@ function ReservationModal({ property, onClose, onReserved, onReservationFinished
   );
 }
 
-type ChatMsg = { id?: string; from: "user" | "agent"; text: string; time: string };
-
-function AgentChatModal({ agent, property, onClose }: {
+function AgentChatModal({ agent, property, onClose, onSelectProperty }: {
   agent: Property["agent"];
   property: Property;
   onClose: () => void;
+  onSelectProperty?: (p: Property) => void;
 }) {
-  const now = () => new Date().toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit" });
-  const greet: ChatMsg = { from: "agent", text: `Hi! I'm ${agent.name}. I can answer any questions about ${property.title}. How can I help you today?`, time: now() };
-  const [messages, setMessages] = useState<ChatMsg[]>([greet]);
-  const [input, setInput] = useState("");
-  const [isReplying, setIsReplying] = useState(false);
-  const [chatUserId, setChatUserId] = useState<string | null>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const conversationId = `property:${property.id}`;
-
-  useEffect(() => {
-    let active = true;
-
-    const loadChat = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!active) return;
-      setChatUserId(user?.id ?? null);
-
-      const { data } = await supabase
-        .from("chat_messages")
-        .select("id, sender_role, message, created_at")
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: true });
-
-      if (!active || !data?.length) return;
-      setMessages(data.map((message) => ({
-        id: message.id,
-        from: message.sender_role === "agent" ? "agent" : "user",
-        text: message.message,
-        time: new Date(message.created_at).toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit" }),
-      })));
-    };
-
-    void loadChat();
-    const channel = supabase.channel(`chat:${conversationId}`)
-      .on("postgres_changes", {
-        event: "INSERT",
-        schema: "public",
-        table: "chat_messages",
-        filter: `conversation_id=eq.${conversationId}`,
-      }, (payload) => {
-        const message = payload.new as { id: string; sender_role: "user" | "agent"; message: string; created_at: string };
-        setMessages((current) => current.some((item) => item.id === message.id) ? current : [...current, {
-          id: message.id,
-          from: message.sender_role,
-          text: message.message,
-          time: new Date(message.created_at).toLocaleTimeString("en-PH", { hour: "2-digit", minute: "2-digit" }),
-        }]);
-      })
-      .subscribe();
-
-    return () => {
-      active = false;
-      void supabase.removeChannel(channel);
-    };
-  }, [conversationId]);
-
-  const QUICK = [
-    "What's the best price?",
-    "Is it ready for occupancy?",
-    "What is the reservation fee?",
-    "What documents do I need?",
-    "What building amenities are included?",
-    "Can I visit the property?",
-    "What are the payment terms?",
-    "Can I cancel my reservation?",
-  ];
-
-  const sendMsg = (text: string) => {
-    const message = text.trim();
-    if (!message || isReplying) return;
-    const userMsg: ChatMsg = { from: "user", text: message, time: now() };
-    setMessages((m) => [...m, userMsg]);
-    setInput("");
-    setIsReplying(true);
-    void supabase.from("chat_messages").insert({
-      conversation_id: conversationId,
-      property_id: property.id,
-      agent_id: agent.name,
-      sender_id: chatUserId,
-      sender_role: "user",
-      message,
-    }).then(({ error }) => {
-      if (!error) {
-        setIsReplying(false);
-        return;
-      }
-
-      setTimeout(() => {
-      const key = message.toLowerCase();
-      let reply = `Thanks for your message! I'll get back to you shortly. For urgent inquiries, please call ${agent.phone} directly.`;
-
-      if (key.includes("best price") || key.includes("lowest price") || key.includes("discount") || key.includes("negotiate")) {
-        reply = `The listed price for ${property.title} is ${formatPriceFull(property.price)}. There may be room for negotiation depending on the payment plan. Please call me at ${agent.phone} so I can prepare the best proposal.`;
-      } else if (key.includes("occupancy") || key.includes("move in") || key.includes("move-in") || key.includes("ready")) {
-        reply = property.status === "For Sale" ? `This ${property.type.toLowerCase()} is available for purchase and we can confirm the turnover or move-in schedule with the seller. I can also arrange a site visit.` : `This property is currently ${property.status}. I can confirm the next availability and add you to the priority list.`;
-      } else if (key.includes("reservation fee") || key.includes("reserve") || key.includes("reservation")) {
-        reply = `The reservation fee is ₱50,000 for a reservation plan. It holds the property for 30 days while we complete verification and documents. Your reservation record will show the payment, balance, and next steps.`;
-      } else if (key.includes("document") || key.includes("requirement") || key.includes("valid id") || key.includes("government id")) {
-        reply = "For reservation processing, please prepare one or two valid government-issued IDs, your contact details, and proof of payment. I will guide you through the buyer information form and document signing schedule.";
-      } else if (key.includes("amenit") || key.includes("building") || key.includes("facility") || key.includes("included")) {
-        const amenities = property.amenities.slice(0, 5).join(", ");
-        reply = amenities ? `The listed features include ${amenities}. I can confirm building rules, parking, and any association fees during your viewing.` : "I can send you the complete building and community features. Please call me so I can explain the inclusions and any applicable association fees.";
-      } else if (key.includes("visit") || key.includes("viewing") || key.includes("site visit") || key.includes("schedule")) {
-        reply = `Absolutely. We can arrange a site visit around your preferred date and time. Please call or message me at ${agent.phone}, and I will confirm the viewing schedule for ${property.title}.`;
-      } else if (key.includes("payment") || key.includes("down payment") || key.includes("monthly") || key.includes("financ")) {
-        reply = `We offer a reservation plan or a down payment plan. The estimate shown is based on 20% down, a 20-year term, and 6.5% annual interest. Final terms depend on bank approval. I can prepare a full payment proposal at ${agent.phone}.`;
-      } else if (key.includes("cancel") || key.includes("refund") || key.includes("forfeit")) {
-        reply = "Reservation cancellation and refund terms depend on the signed reservation agreement and payment status. Please contact me before cancelling so I can check the applicable deadline and any refundable amount.";
-      } else if (key.includes("status") || key.includes("available") || key.includes("still on the market")) {
-        reply = `The current listing status is ${property.status}. I can confirm the latest availability with the seller and hold the unit only after the reservation process is completed.`;
-      }
-      setMessages((m) => [...m, { from: "agent", text: reply, time: now() }]);
-      setIsReplying(false);
-      }, 900);
-    });
+  const fullAgent = AGENTS.find((a) => a.name === agent.name) || {
+    id: (agent as { id?: string }).id || "a1",
+    name: agent.name,
+    title: "Property Consultant",
+    agency: agent.agency,
+    phone: agent.phone,
+    email: "info@aeyprime.ph",
+    avatar: agent.avatar,
+    bio: "",
   };
-
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, isReplying]);
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="absolute inset-0 bg-navy/40 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col" style={{ height: "min(580px, 92vh)" }}>
-        <div className="flex items-center gap-3 px-4 py-4 border-b border-slate-100">
-          <div className="relative">
-            <img src={agent.avatar} alt={agent.name} className="w-10 h-10 rounded-full object-cover bg-slate-200" />
-            <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-green-400 border-2 border-white" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="font-bold text-navy text-sm">{agent.name}</p>
-            <p className="text-[10px] text-slate-500 truncate">{agent.agency} · {property.title}</p>
-          </div>
-          <a href={`tel:${agent.phone}`} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-navy hover:bg-slate-200 transition-colors"><Ic.Phone /></a>
-          <button onClick={onClose} className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 hover:bg-slate-200 transition-colors"><Ic.X /></button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
-          {messages.map((msg, i) => (
-            <div key={i} className={`flex ${msg.from === "user" ? "justify-end" : "justify-start"} gap-2`}>
-              {msg.from === "agent" && (
-                <img src={agent.avatar} alt="" className="w-7 h-7 rounded-full object-cover bg-slate-200 flex-shrink-0 mt-1" />
-              )}
-              <div className={`max-w-[78%] ${msg.from === "user" ? "items-end" : "items-start"} flex flex-col`}>
-                <div className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed ${msg.from === "user" ? "bg-navy text-white rounded-br-sm" : "bg-slate-100 text-navy rounded-bl-sm"}`}>
-                  {msg.text}
-                </div>
-                <span className="text-[10px] text-slate-400 mt-0.5 px-1">{msg.time}</span>
-              </div>
-            </div>
-          ))}
-          <div ref={bottomRef} />
-        </div>
-
-        <div className="px-4 pb-2 flex gap-2 overflow-x-auto">
-          {QUICK.map((q) => (
-            <button key={q} onClick={() => sendMsg(q)} disabled={isReplying}
-              className="flex-shrink-0 text-[11px] font-semibold px-3 py-1.5 rounded-full border border-slate-200 bg-white text-navy hover:border-navy hover:bg-slate-50 transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
-              {q}
-            </button>
-          ))}
-        </div>
-
-        {isReplying && (
-          <div className="px-4 pb-2 flex items-center gap-2 text-xs text-slate-400">
-            <img src={agent.avatar} alt="" className="w-6 h-6 rounded-full object-cover" />
-            <span>{agent.name} is typing...</span>
-            <span className="flex gap-0.5">
-              <span className="w-1 h-1 rounded-full bg-slate-400 animate-pulse" />
-              <span className="w-1 h-1 rounded-full bg-slate-400 animate-pulse [animation-delay:150ms]" />
-              <span className="w-1 h-1 rounded-full bg-slate-400 animate-pulse [animation-delay:300ms]" />
-            </span>
-          </div>
-        )}
-
-        <form
-          onSubmit={(event) => { event.preventDefault(); sendMsg(input); }}
-          className="px-4 py-3 border-t border-slate-100 flex gap-2 items-end"
-        >
-          <textarea
-            value={input}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                sendMsg(input);
-              }
-            }}
-            rows={1}
-            placeholder="Ask about the building or reservation..."
-            className="flex-1 resize-none border border-slate-200 rounded-2xl px-4 py-2.5 text-sm text-navy focus:outline-none focus:ring-2 focus:ring-emerald transition"
-          />
-          <button
-            type="submit"
-            disabled={!input.trim() || isReplying}
-            aria-label="Send message"
-            className={`w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors ${input.trim() && !isReplying ? "bg-navy text-white hover:bg-navy-800" : "bg-slate-200 text-slate-400"}`}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13" /><polygon points="22 2 15 22 11 13 2 9 22 2" /></svg>
-          </button>
-        </form>
-      </div>
-    </div>
-  );
+  return <FullScreenChatWorkspace initialAgent={fullAgent} property={property} onClose={onClose} onSelectProperty={onSelectProperty} />;
 }
 
-export default function PropertyDetailPage({ property, isAuthenticated, onAuthRequired, onBack, onReserved, onReservationFinished }: {
+export default function PropertyDetailPage({ property, isAuthenticated, currentUser, onAuthRequired, onBack, onReserved, onReservationFinished, onSelectProperty, pendingAction, onAutoOpenConsumed }: {
   property: Property;
   isAuthenticated: boolean;
+  currentUser?: { name: string; email: string; phone?: string } | null;
   onAuthRequired: (action: string) => void;
   onBack: () => void;
   onReserved?: (rec: ReservationRecord) => void;
   onReservationFinished?: () => void;
+  onSelectProperty?: (p: Property) => void;
+  pendingAction?: string | null;
+  onAutoOpenConsumed?: () => void;
 }) {
   const [activeImg, setActiveImg] = useState(0);
   const [showReservation, setShowReservation] = useState(false);
+  const [showViewing, setShowViewing] = useState(false);
   const [showChat, setShowChat] = useState(false);
   const [showAllPhotos, setShowAllPhotos] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthenticated || !pendingAction) return;
+    if (pendingAction === "Reserve This Property") {
+      setShowReservation(true);
+      onAutoOpenConsumed?.();
+    } else if (pendingAction === "Schedule Viewing") {
+      setShowViewing(true);
+      onAutoOpenConsumed?.();
+    } else if (pendingAction === "Ask an Agent") {
+      setShowChat(true);
+      onAutoOpenConsumed?.();
+    }
+  }, [pendingAction, isAuthenticated, onAutoOpenConsumed]);
 
   const amenityIcons: Record<string, React.ReactElement> = {
     "Garage (3-car)": <Ic.Car />, "Garage (1-car)": <Ic.Car />, "Garage (2-car)": <Ic.Car />, "Swimming Pool": <Ic.Pool />, "Infinity Pool": <Ic.Pool />, "24/7 Security": <Ic.Shield />, "Garden": <Ic.Tree />, "Backup Generator": <Ic.Zap />, "Gym": <Ic.Building />, "Concierge": <Ic.Building />, "Parking": <Ic.Car />, "Parking (2 slots)": <Ic.Car />, "Sky Lounge": <Ic.Building />, "Clean Title": <Ic.FileText />, "Clubhouse Access": <Ic.Building />, "Road Frontage": <Ic.Pin />, "Gated Community": <Ic.Shield />, "Ridge View": <Ic.Tree />, "Bay View": <Ic.Tree />, "Playground": <Ic.Tree />, "PEZA Accredited": <Ic.FileText />, "Fiber Internet Ready": <Ic.Wifi />, "Central A/C": <Ic.Zap />, "Backup Power": <Ic.Zap />, "Rooftop Lounge": <Ic.Building />, "EV Charging": <Ic.Zap />, "Smart Home": <Ic.Zap />, "Retail Podium": <Ic.Building />, "Shuttle Service": <Ic.Car />,
@@ -488,46 +573,129 @@ export default function PropertyDetailPage({ property, isAuthenticated, onAuthRe
   const handleRestricted = (action: string) => {
     if (!isAuthenticated) { onAuthRequired(action); return; }
     if (action === "Reserve This Property") setShowReservation(true);
+    if (action === "Schedule Viewing") setShowViewing(true);
+    if (action === "Ask an Agent") setShowChat(true);
   };
 
   return (
-    <div className="min-h-screen bg-offwhite">
-      <div className="max-w-6xl mx-auto px-4 py-6">
-        <button onClick={onBack} className="flex items-center gap-2 text-navy font-semibold text-sm hover:text-emerald transition-colors mb-6">
+    <div className="min-h-screen bg-offwhite pb-24 lg:pb-12">
+      <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-12 py-6 sm:py-8">
+        <button onClick={onBack} className="inline-flex items-center gap-2 text-navy font-semibold text-sm hover:text-emerald transition-colors mb-5 sm:mb-6 px-3 py-1.5 -ml-3 rounded-xl hover:bg-white/70">
           <Ic.ArrowLeft /> Back to Listings
         </button>
 
-        <div className="grid grid-cols-3 gap-2 h-[380px] rounded-2xl overflow-hidden mb-8 relative">
-          <div className="col-span-2 bg-slate-200 cursor-pointer" onClick={() => { setActiveImg(0); setShowAllPhotos(true); }}>
-            <img src={property.images[0]} alt="Exterior" className="w-full h-full object-cover hover:brightness-95 transition" />
-            <span className="absolute bottom-3 left-3 text-[10px] font-bold uppercase tracking-wider bg-navy/70 text-white px-2 py-1 rounded-lg">Exterior</span>
+        <div className={`grid grid-cols-1 ${property.images.length > 1 ? "sm:grid-cols-12" : ""} gap-2.5 sm:h-[400px] lg:h-[460px] rounded-3xl overflow-hidden mb-8 relative shadow-[0_12px_36px_-12px_rgba(61,43,31,0.18)]`}>
+          <div
+            className={`${
+              property.images.length === 1
+                ? "sm:col-span-12"
+                : property.images.length === 2
+                ? "sm:col-span-6"
+                : "sm:col-span-7"
+            } relative aspect-[16/10] sm:aspect-auto sm:h-full min-h-0 bg-slate-200 cursor-pointer overflow-hidden`}
+            onClick={() => { setActiveImg(0); setShowAllPhotos(true); }}
+          >
+            <img src={property.images[0]} alt="Exterior" className="w-full h-full object-cover hover:scale-[1.02] transition-transform duration-500" />
+            <span className="absolute bottom-3 left-3 text-[10px] font-bold uppercase tracking-wider bg-navy/75 backdrop-blur-md text-white px-2.5 py-1 rounded-lg">Exterior</span>
           </div>
-          <div className="grid grid-rows-2 gap-2">
-            {[1, 2].map((i) => (
-              <div key={i} className="relative bg-slate-200 cursor-pointer" onClick={() => { setActiveImg(i); setShowAllPhotos(true); }}>
-                <img src={property.images[i]} alt={i === 1 ? "Interior" : "Bathroom"} className="w-full h-full object-cover hover:brightness-95 transition" />
-                <span className="absolute bottom-2 left-2 text-[10px] font-bold uppercase tracking-wider bg-navy/70 text-white px-2 py-0.5 rounded-lg">
-                  {i === 1 ? "Interior" : "Bathroom"}
-                </span>
+
+          {property.images.length === 2 && (
+            <div
+              className="sm:col-span-6 relative aspect-[16/10] sm:aspect-auto sm:h-full min-h-0 bg-slate-200 cursor-pointer overflow-hidden"
+              onClick={() => { setActiveImg(1); setShowAllPhotos(true); }}
+            >
+              <img src={property.images[1]} alt="Photo 2" className="w-full h-full object-cover hover:scale-[1.03] transition-transform duration-500" />
+              <span className="absolute bottom-3 left-3 text-[10px] font-bold uppercase tracking-wider bg-navy/75 backdrop-blur-md text-white px-2.5 py-1 rounded-lg">Interior</span>
+            </div>
+          )}
+
+          {property.images.length === 3 && (
+            <div className="sm:col-span-5 grid grid-cols-2 sm:grid-cols-1 sm:grid-rows-2 gap-2.5 sm:h-full min-h-0">
+              {property.images.slice(1, 3).map((img, idx) => {
+                const i = idx + 1;
+                return (
+                  <div key={i} className="relative aspect-[4/3] sm:aspect-auto sm:h-full min-h-0 bg-slate-200 cursor-pointer overflow-hidden" onClick={() => { setActiveImg(i); setShowAllPhotos(true); }}>
+                    <img src={img} alt={i === 1 ? "Interior" : "Bathroom"} className="w-full h-full object-cover hover:scale-[1.03] transition-transform duration-500" />
+                    <span className="absolute bottom-2.5 left-2.5 text-[10px] font-bold uppercase tracking-wider bg-navy/75 backdrop-blur-md text-white px-2.5 py-0.5 rounded-lg">
+                      {i === 1 ? "Interior" : "Bathroom"}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {property.images.length >= 4 && (
+            <div className="sm:col-span-5 grid grid-cols-2 grid-rows-2 gap-2.5 sm:h-full min-h-0">
+              <div className="col-span-2 relative aspect-[16/9] sm:aspect-auto sm:h-full min-h-0 bg-slate-200 cursor-pointer overflow-hidden" onClick={() => { setActiveImg(1); setShowAllPhotos(true); }}>
+                <img src={property.images[1]} alt="Photo 2" className="w-full h-full object-cover hover:scale-[1.03] transition-transform duration-500" />
               </div>
-            ))}
-          </div>
-          <button onClick={() => setShowAllPhotos(true)}
-            className="absolute bottom-4 right-4 flex items-center gap-2 bg-white/90 backdrop-blur text-navy text-xs font-semibold px-3 py-2 rounded-xl shadow hover:bg-white transition">
-            <Ic.Photos /> View All 3 Photos
+              {property.images.slice(2, 4).map((img, idx) => {
+                const i = idx + 2;
+                return (
+                  <div key={i} className="relative aspect-[4/3] sm:aspect-auto sm:h-full min-h-0 bg-slate-200 cursor-pointer overflow-hidden" onClick={() => { setActiveImg(i); setShowAllPhotos(true); }}>
+                    <img src={img} alt={`Photo ${i + 1}`} className="w-full h-full object-cover hover:scale-[1.03] transition-transform duration-500" />
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <button onClick={() => { setActiveImg(0); setShowAllPhotos(true); }}
+            className="absolute bottom-3 right-3 sm:bottom-4 sm:right-4 z-10 flex items-center gap-2 bg-white/95 backdrop-blur-md text-navy text-xs font-semibold px-3.5 py-2 rounded-xl shadow-md hover:bg-white transition">
+            <Ic.Photos /> {property.images.length > 1 ? `View All ${property.images.length} Photos` : "View Photo"}
           </button>
         </div>
 
         {showAllPhotos && (
-          <div className="fixed inset-0 z-50 bg-navy/95 flex flex-col">
-            <div className="flex items-center justify-between p-4">
-              <p className="text-white/60 text-sm">{activeImg + 1} / {property.images.length}</p>
-              <button onClick={() => setShowAllPhotos(false)} className="text-white/60 hover:text-white"><Ic.X /></button>
+          <div
+            className="fixed inset-0 z-50 bg-navy/90 backdrop-blur-sm flex flex-col"
+            onClick={() => setShowAllPhotos(false)}
+          >
+            <div className="flex items-center justify-center p-4 flex-shrink-0">
+              <p className="text-white/80 text-sm font-semibold">{activeImg + 1} / {property.images.length}</p>
             </div>
-            <div className="flex-1 flex items-center justify-center px-4">
-              <img src={property.images[activeImg]} alt="" className="max-h-full max-w-full object-contain rounded-xl" />
+            <div className="flex-1 min-h-0 flex items-center justify-center px-4 sm:px-10 overflow-hidden">
+              <div
+                className="relative inline-flex items-center justify-center max-h-full max-w-full"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <img
+                  src={property.images[activeImg]}
+                  alt={`Property photo ${activeImg + 1}`}
+                  className="max-h-[75dvh] max-w-full object-contain rounded-2xl shadow-2xl block"
+                />
+                <button
+                  type="button"
+                  aria-label="Close photo"
+                  onClick={() => setShowAllPhotos(false)}
+                  className="absolute top-3 right-3 z-20 w-9 h-9 rounded-full bg-white/95 text-navy shadow-lg hover:bg-white flex items-center justify-center transition-colors"
+                >
+                  <Ic.X />
+                </button>
+                {property.images.length > 1 && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Previous photo"
+                      onClick={() => setActiveImg((prev) => (prev - 1 + property.images.length) % property.images.length)}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-white/95 text-navy shadow-lg hover:bg-white flex items-center justify-center transition-colors"
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next photo"
+                      onClick={() => setActiveImg((prev) => (prev + 1) % property.images.length)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 z-20 w-10 h-10 rounded-full bg-white/95 text-navy shadow-lg hover:bg-white flex items-center justify-center transition-colors"
+                    >
+                      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
-            <div className="flex gap-2 p-4 justify-center">
+            <div className="flex gap-2 p-4 justify-center overflow-x-auto flex-shrink-0" onClick={(e) => e.stopPropagation()}>
               {property.images.map((img, i) => (
                 <button key={i} onClick={() => setActiveImg(i)} className={`w-14 h-10 rounded-lg overflow-hidden flex-shrink-0 border-2 transition ${activeImg === i ? "border-emerald" : "border-transparent"}`}>
                   <img src={img} alt="" className="w-full h-full object-cover" />
@@ -537,21 +705,21 @@ export default function PropertyDetailPage({ property, isAuthenticated, onAuthRe
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-8">
-          <div className="space-y-8">
-            <div>
-              <div className="flex items-start justify-between gap-4">
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-8 lg:gap-10">
+          <div className="space-y-8 min-w-0">
+            <div className="bg-white rounded-3xl border border-slate-200/70 p-5 sm:p-7 shadow-[0_4px_20px_-6px_rgba(61,43,31,0.06)]">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div>
-                  <h1 className="text-3xl font-bold text-navy" style={{ fontFamily: "var(--font-display)" }}>{property.title}</h1>
-                  <div className="flex items-center gap-1.5 text-slate-500 text-sm mt-1"><Ic.Pin />{property.address}, {property.city}</div>
+                  <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold text-navy tracking-tight" style={{ fontFamily: "var(--font-display)" }}>{property.title}</h1>
+                  <div className="flex items-center gap-1.5 text-slate-500 text-sm mt-1.5"><Ic.Pin />{property.address}, {property.city}</div>
                 </div>
-                <StatusBadge status={property.status} />
+                <div className="self-start"><StatusBadge status={property.status} /></div>
               </div>
-              <div className="mt-4">
-                <p className="text-3xl font-bold text-navy">{formatPriceFull(property.price)}</p>
-                <p className="text-sm text-slate-500 mt-0.5">Est. <strong className="text-emerald">₱{Math.round(monthly).toLocaleString("en-PH")}/mo</strong> · 20% down · 20yr · 6.5% p.a.</p>
+              <div className="mt-5">
+                <p className="text-2xl sm:text-3xl font-extrabold text-navy tracking-tight">{formatPriceFull(property.price)}</p>
+                <p className="text-sm text-slate-500 mt-1">Est. <strong className="text-emerald">₱{Math.round(monthly).toLocaleString("en-PH")}/mo</strong> · 20% down · 20yr · 6.5% p.a.</p>
               </div>
-              <div className="flex flex-wrap gap-3 mt-5 pt-5 border-t border-slate-100">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-3 mt-6 pt-6 border-t border-slate-100">
                 {[
                   { label: "Type", value: property.type },
                   { label: "Lot Area", value: `${property.lotArea} m²` },
@@ -559,17 +727,12 @@ export default function PropertyDetailPage({ property, isAuthenticated, onAuthRe
                   property.beds !== null ? { label: "Bedrooms", value: String(property.beds) } : null,
                   property.baths !== null ? { label: "Bathrooms", value: String(property.baths) } : null,
                 ].filter(Boolean).map((item) => (
-                  <div key={(item as any).label} className="text-center bg-slate-50 rounded-xl px-5 py-3">
-                    <p className="text-xs text-slate-500 uppercase tracking-wider font-medium">{(item as any).label}</p>
-                    <p className="text-base font-bold text-navy mt-0.5">{(item as any).value}</p>
+                  <div key={(item as any).label} className="text-center bg-slate-50/90 rounded-2xl px-4 sm:px-5 py-3 border border-slate-100">
+                    <p className="text-[11px] text-slate-500 uppercase tracking-wider font-semibold">{(item as any).label}</p>
+                    <p className="text-sm sm:text-base font-bold text-navy mt-0.5">{(item as any).value}</p>
                   </div>
                 ))}
               </div>
-            </div>
-
-            <div>
-              <h2 className="text-lg font-bold text-navy mb-3" style={{ fontFamily: "var(--font-display)" }}>About This Property</h2>
-              <p className="text-slate-600 text-sm leading-relaxed">{property.description}</p>
             </div>
 
             <div>
@@ -583,6 +746,15 @@ export default function PropertyDetailPage({ property, isAuthenticated, onAuthRe
                 ))}
               </div>
             </div>
+
+            <div>
+              <h2 className="text-lg font-bold text-navy mb-3" style={{ fontFamily: "var(--font-display)" }}>About This Property</h2>
+              <p className="text-slate-600 text-sm leading-relaxed">{property.description}</p>
+            </div>
+
+            <UnitPlan property={property} />
+
+            <PropertyLocationMap key={property.id} property={property} onSelectProperty={onSelectProperty} />
           </div>
 
           <div className="hidden lg:block">
@@ -600,13 +772,13 @@ export default function PropertyDetailPage({ property, isAuthenticated, onAuthRe
                   <button
                     onClick={() => !isUnavailable && handleRestricted("Reserve This Property")}
                     disabled={isUnavailable}
-                    className={`w-full py-3 rounded-xl text-sm font-bold transition-colors ${isUnavailable ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-emerald text-navy hover:bg-emerald-600"}`}>
+                    className={`w-full py-3 rounded-xl text-sm font-bold transition-colors ${isUnavailable ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-emerald text-white hover:bg-emerald-600"}`}>
                     {isUnavailable ? (property.status === "Reserved" ? "Currently Reserved" : "Sold") : "Reserve This Property"}
                   </button>
-                  <button onClick={() => setShowChat(true)}
-                    className="w-full py-3 rounded-xl border-2 border-slate-200 text-navy text-sm font-semibold hover:border-navy hover:bg-slate-50 transition-colors flex items-center justify-center gap-2">
+                  <button onClick={() => handleRestricted("Ask an Agent")}
+                    className="w-full py-3 rounded-xl border border-slate-200 text-navy text-sm font-semibold hover:border-navy hover:bg-slate-50 transition-colors flex items-center justify-center gap-2">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                    Chat with Agent
+                    Ask an Agent
                   </button>
                 </div>
               </div>
@@ -615,19 +787,20 @@ export default function PropertyDetailPage({ property, isAuthenticated, onAuthRe
         </div>
       </div>
 
-      <div className="lg:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-100 p-3 flex gap-2 shadow-xl">
-        <button onClick={() => setShowChat(true)}
-          className="flex-shrink-0 w-12 h-12 rounded-xl border-2 border-slate-200 text-navy flex items-center justify-center hover:bg-slate-50 transition-colors">
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-xl border-t border-slate-200/80 p-3 flex gap-2 shadow-[0_-8px_30px_-10px_rgba(61,43,31,0.18)]">
+        <button onClick={() => handleRestricted("Ask an Agent")} aria-label="Ask an Agent"
+          className="flex-shrink-0 w-11 h-11 rounded-xl border border-slate-200 text-navy flex items-center justify-center hover:bg-slate-50 transition-colors">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         </button>
         <button onClick={() => !isUnavailable && handleRestricted("Reserve This Property")} disabled={isUnavailable}
-          className={`flex-1 py-3 rounded-xl text-sm font-bold ${isUnavailable ? "bg-slate-200 text-slate-400" : "bg-emerald text-navy"}`}>
+          className={`flex-1 py-2.5 rounded-xl text-xs sm:text-sm font-bold ${isUnavailable ? "bg-slate-200 text-slate-400" : "bg-emerald text-white"}`}>
           {isUnavailable ? (property.status === "Reserved" ? "Currently Reserved" : "Sold") : "Reserve This Property"}
         </button>
       </div>
 
-      {showReservation && <ReservationModal property={property} onClose={() => setShowReservation(false)} onReserved={onReserved} onReservationFinished={onReservationFinished} />}
-      {showChat && <AgentChatModal agent={property.agent} property={property} onClose={() => setShowChat(false)} />}
+      {showReservation && <ReservationModal property={property} currentUser={currentUser} onClose={() => setShowReservation(false)} onReserved={onReserved} onReservationFinished={onReservationFinished} />}
+      {showViewing && <ScheduleViewingModal property={property} currentUser={currentUser} onClose={() => setShowViewing(false)} />}
+      {showChat && <AgentChatModal agent={property.agent} property={property} onClose={() => setShowChat(false)} onSelectProperty={onSelectProperty} />}
     </div>
   );
 }

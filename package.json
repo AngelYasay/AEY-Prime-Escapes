@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
+    "dev:client": "vite",
+    "server": "node server/index.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "format": "oxfmt"
